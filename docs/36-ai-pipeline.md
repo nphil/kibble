@@ -207,7 +207,7 @@ follows `notes/design/catid-experiment-2026-12.md`: frozen DINOv3 ViT-S/16 embed
 crop (768 numbers), standardised, one regularised logistic regression (`C = 0.003`, classes
 balanced) per lighting mode (day / ir), a visit answered by fusing its photos' log-probabilities and
 gated by a cut-off **tuned on out-of-fold visit predictions for >= 98% precision** at every relearn
-(never a fixed number). On the experiment's visit-grouped folds it is right on about 97% of photos
+(never a fixed number; photos whose label the model doubts are left out of that tuning, 0.29.10, because on the real data about 5% wrong labels otherwise forced the cut-off so high that only 21% of day photos were answered). On the experiment's visit-grouped folds it is right on about 97% of photos
 when forced to answer (the Coral centroids: 76%; infrared 97% vs 64%).
 
 - **Order and fallback.** `IdentityEngine` asks DINOv3, then Coral, then the histogram model; a bare

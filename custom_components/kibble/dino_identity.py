@@ -17,7 +17,8 @@ The recipe is the report's, numpy only (Home Assistant ships no scikit-learn):
   every recognizer here does) and answered only above a gate -- top probability plus margin --
   whose cut-off is TUNED on out-of-fold predictions (visit-grouped folds, so a visit is never
   tested by a model that saw it) for >= 98% precision. The cut-off is therefore re-measured on
-  every relearn, from the human labels, never a constant someone picked once;
+  every relearn, from the human labels, never a constant someone picked once; the labels the model itself doubts (below) are left out of that
+  tuning, so a few wrong labels cannot push the cut-off up and silence correct answers;
 - wrong labels are expected (the report found 2-4% of visits): the strong regularisation
   absorbs most of it, and any photo whose OWN label gets an out-of-fold probability < 0.30 is a
   *suspect*: left out of the final fit (at most 10% of a class, lowest first) and kept in
@@ -289,6 +290,7 @@ class DinoModel:
         self.holdout: dict[str, Any] = {}
         self._loo: dict[str, float | None] = {}
         self.excluded = 0
+        self._doubted = np.zeros(0, dtype=bool)
         self.timings: dict[str, int] = {}
         if len(self.classes) >= 2:
             self._build()
@@ -317,8 +319,8 @@ class DinoModel:
         folded = time.perf_counter()
 
         has = ~np.isnan(oof[:, 0]) if len(rows) else np.zeros(0, dtype=bool)
-        self._tune_and_report(rows, y, modes, oof, has)
         self._find_suspects(rows, y, oof, has)
+        self._tune_and_report(rows, y, modes, oof, has)
 
         drop = np.zeros(len(rows), dtype=bool)
         for s in self.suspects:
@@ -349,7 +351,8 @@ class DinoModel:
                 continue
             top_idx, top, second = _top_two(oof[sel])
             correct = top_idx == y[sel]
-            cut, _ok = tune_gate(top, second, correct)
+            clean = ~self._doubted[sel]
+            cut, _ok = tune_gate(top[clean], second[clean], correct[clean])
             self._photo_gate[str(mode)] = cut
             answered = ((top - second) >= GATE_MARGIN) & (top >= cut)
             per_cat: dict[str, Any] = {}
@@ -357,28 +360,35 @@ class DinoModel:
                 m = y[sel] == ci
                 if m.any():
                     per_cat[cat] = _gate_stats(top[m], second[m], correct[m], cut)
-                    loo_hits[cat].extend((answered & correct)[m].tolist())
-            report["photos"][str(mode)] = {"gate": round(cut, 3), "all": _gate_stats(top, second, correct, cut), "cats": per_cat}
+                    mc = m & clean
+                    loo_hits[cat].extend((answered & correct)[mc].tolist())
+            report["photos"][str(mode)] = {
+                "gate": round(cut, 3), "all": _gate_stats(top, second, correct, cut),
+                "without_doubted_labels": _gate_stats(top[clean], second[clean], correct[clean], cut),
+                "cats": per_cat,
+            }
 
         # visits: fuse each visit's out-of-fold photo distributions, tune the visit gate
         by_group: dict[str, list[int]] = {}
         for i, t in enumerate(rows):
             if has[i]:
                 by_group.setdefault(t.group, []).append(i)
-        v_prob, v_true, v_mode = [], [], []
+        v_prob, v_true, v_mode, v_clean = [], [], [], []
         for _group, idx in by_group.items():
             logs = [identity.to_log_probs(dict(zip(self.classes, oof[i])), self.classes, LOG_PROB_FLOOR) for i in idx]
             v_prob.append(identity.fuse_log_probs(logs))
             v_true.append(np.bincount(y[idx], minlength=k).argmax())
             v_mode.append(max(set(modes[idx].tolist()), key=modes[idx].tolist().count))
+            v_clean.append(self._doubted[idx].mean() <= 0.5)  # a visit mostly made of doubted labels is not evidence
         if v_prob:
-            vp, vt, vm = np.stack(v_prob), np.array(v_true), np.array(v_mode)
+            vp, vt, vm, vc = np.stack(v_prob), np.array(v_true), np.array(v_mode), np.array(v_clean)
             top_idx, top, second = _top_two(vp)
             correct = top_idx == vt
-            self.gate_top, self.gate_reached = tune_gate(top, second, correct)
+            self.gate_top, self.gate_reached = tune_gate(top[vc], second[vc], correct[vc])
             report["visits"]["gate"] = round(self.gate_top, 3)
             report["visits"]["gate_reached_target"] = self.gate_reached
             report["visits"]["all"] = _gate_stats(top, second, correct, self.gate_top)
+            report["visits"]["without_doubted_labels"] = _gate_stats(top[vc], second[vc], correct[vc], self.gate_top)
             for mode in sorted(set(vm.tolist())):
                 m = vm == mode
                 report["visits"][mode] = _gate_stats(top[m], second[m], correct[m], self.gate_top)
@@ -396,6 +406,7 @@ class DinoModel:
         per_class = np.bincount(y, minlength=len(self.classes)) if len(rows) else np.zeros(0, dtype=int)
         left_out = np.zeros(len(self.classes), dtype=int)
         suspects: list[dict[str, Any]] = []
+        self._doubted = own < SUSPECT_PROBABILITY
         for i in order:
             if own[i] >= SUSPECT_PROBABILITY:
                 break
