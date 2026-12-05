@@ -19,7 +19,7 @@ from kibble.learning import STATES
 from kibble.sensor import KibbleLearningSensor
 
 # The frozen status payload, minus the state (which is the sensor's own state).
-ATTRIBUTES = {"pending", "done", "total", "starts_at", "retry_at", "started", "last", "error"}
+ATTRIBUTES = {"pending", "done", "total", "starts_at", "retry_at", "started", "last", "error", "recognizer"}
 
 
 def _status(state: str = "idle", **overrides: Any) -> dict[str, Any]:
@@ -33,6 +33,7 @@ def _status(state: str = "idle", **overrides: Any) -> dict[str, Any]:
         "started": None,
         "last": None,
         "error": None,
+        "recognizer": {"primary": "coral"},
     }
     status.update(overrides)
     return status
@@ -87,7 +88,7 @@ def test_the_state_is_the_jobs_state_and_the_attributes_are_the_rest_of_its_stat
     attributes = sensor.extra_state_attributes
     assert "state" not in attributes
     assert attributes == {"pending": 2, "done": 10, "total": 40, "starts_at": None, "retry_at": None,
-                          "started": 990, "last": last, "error": None}
+                          "started": 990, "last": last, "error": None, "recognizer": {"primary": "coral"}}
 
 
 def test_it_follows_the_job_when_the_status_changes() -> None:

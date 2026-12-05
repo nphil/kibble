@@ -832,6 +832,15 @@ def test_eviction_evicts_protected_rows_oldest_first_once_over_the_hard_cap() ->
     assert evicted == ["p0", "p1", "p2", "p3"]
 
 
+def test_past_the_hard_cap_the_visit_with_the_most_photos_is_thinned_not_the_oldest_visit() -> None:
+    """Kibble 0.29.9: a long visit (140 near-identical photos) must not push a small old visit
+    out of the gallery -- the DINOv3 recognizer learns from how many different visits it has seen."""
+    old_small = [_candidate(f"e-e1-100-s{i}-train", "label", None, 1 + i) for i in range(2)]
+    long_visit = [_candidate(f"e-e2-200-s{i}-train", "label", None, 10 + i) for i in range(8)]
+    evicted = _select_eviction_candidates(old_small + long_visit, {}, soft_cap=1, hard_cap=7)
+    assert evicted == ["e-e2-200-s0-train", "e-e2-200-s1-train", "e-e2-200-s2-train"]
+
+
 def test_eviction_treats_import_source_as_protected_like_label_and_upload() -> None:
     candidates = [_candidate("imp", "import", None, 1), _candidate("auto1", "auto", 0.9, 2)]
     assert _select_eviction_candidates(candidates, {}, soft_cap=1, hard_cap=100) == ["auto1"]
@@ -1999,6 +2008,21 @@ def test_training_rows_needing_coral_skips_a_label_row_with_an_untrustworthy_sou
     rows = store.training_rows_needing_coral("model-a", "model-b", limit=10)
 
     assert rows == [], "a training row copied from an untrustworthy crop must never be embedded"
+
+
+def test_the_dino_gallery_is_body_only_counted_and_grouped_by_visit(tmp_path: Path) -> None:
+    store = _SyncStore(tmp_path, "entry1")
+    store.add_cat("Kitty")
+    feat = identity.Features(face_emb=None, body_feat=None, face_feat=None, mode="day")
+    store.add_upload_training(cat="Kitty", uid="t1", data=b"a", features=feat)
+    store.add_upload_training(cat="Kitty", uid="t2", data=b"b", features=feat)
+    store.set_coral_embedding("training", "t1", "body", "dino", identity.pack(np.array([1, 2], dtype="float32")))
+
+    assert store.training_embedding_counts("dino") == (1, 2)
+    assert [r["uid"] for r in store.training_rows_needing_coral("dino", None, limit=10)] == ["t2"]
+    (item,) = store.all_training_dino_embeddings("dino")
+    assert (item.uid, item.label, item.group, item.mode) == ("t1", "Kitty", "t1", "day")
+    assert item.emb.tolist() == [1.0, 2.0]
 
 
 # --- samples_needing_coral / samples_needing_coral_for_event ------------------------------------

@@ -30,7 +30,7 @@ import time
 from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, Any
 
-from . import autolearn, coral_identity, crop_geometry, identity, sessions
+from . import autolearn, coral_identity, crop_geometry, dino_identity, identity, sessions
 from .api import DetectionEvent, FeedRecord, KibbleClient, KibbleError, OtherSubjectSample, Sample
 from .store import KibbleStore, _utc_date
 
@@ -82,11 +82,19 @@ class IdentityEngine:
     (`CoralRecognizer.available`/`loo_accuracy`)."""
 
     def __init__(
-        self, hass: HomeAssistant, store: KibbleStore, coral: coral_identity.CoralRecognizer | None = None
+        self,
+        hass: HomeAssistant,
+        store: KibbleStore,
+        coral: coral_identity.CoralRecognizer | None = None,
+        dino: dino_identity.DinoRecognizer | None = None,
     ) -> None:
         self._hass = hass
         self._store = store
         self._coral = coral
+        self._dino = dino
+        # How often the two recognizers agreed on the visits still waiting for a human
+        # (`store.recognizer_agreement_summary`), refreshed whenever a visit is classified.
+        self.agreement: dict[str, int] = {}
         self._model: identity.Model | None = None
         self._loo: dict[str, float | None] = {}
         # One build at a time: the learning job, start-up and the Coral backfill can all ask for
@@ -108,7 +116,46 @@ class IdentityEngine:
         specific `async_classify_event` call actually falls back for that one event -- the two
         are allowed to disagree the same way, for the same reason (a momentary blip should not
         flap a device-wide status back and forth)."""
+        if self._dino is not None and self._dino.available:
+            return "dino"
         return "coral" if (self._coral is not None and self._coral.available) else "histogram"
+
+    @property
+    def dino_status(self) -> dino_identity.DinoStatus | None:
+        """`None` when CoralHub (and so DINOv3) is not configured for this entry."""
+        return None if self._dino is None else self._dino.status
+
+    def recognizer_summary(self, *, detail: bool = False) -> dict[str, Any]:
+        """What the learning status shows about the recognizers: which one answers, why DINOv3
+        is not answering when it is not, its held-out numbers from the last relearn, the visits
+        it asks to double-check, and how often it and the Coral recognizer agree."""
+        out: dict[str, Any] = {"primary": self.backend}
+        if self._dino is not None:
+            status = self._dino.status
+            out["dino"] = {
+                "available": status.available,
+                "reason_unavailable": None if status.available else status.error,
+                "photos_embedded": status.embedded,
+                "photos_total": status.total,
+            }
+            model = self._dino.model
+            if model is not None and status.available:
+                out["dino"].update({
+                    "gate": round(model.gate_top, 3),
+                    "gate_reached_precision_target": model.gate_reached,
+                    "suspect_photos": len(model.suspects),
+                    "left_out_of_fit": model.excluded,
+                })
+                if detail:
+                    out["dino"]["holdout"] = model.holdout
+        out["agreement"] = dict(self.agreement)
+        return out
+
+    @property
+    def dino_suspects(self) -> list[dict[str, Any]]:
+        """The training photos the DINOv3 model doubts most (worst first); empty until built."""
+        model = None if self._dino is None else self._dino.model
+        return [] if model is None else list(model.suspects)
 
     @property
     def coral_status(self) -> coral_identity.CoralStatus | None:
@@ -135,6 +182,9 @@ class IdentityEngine:
             error = await self._build_coral()
             if self._coral is not None:
                 timings.update({f"coral_{stage}": ms for stage, ms in self._coral.timings.items()})
+            await self._build_dino()
+            if self._dino is not None:
+                timings.update({f"dino_{stage}": ms for stage, ms in self._dino.timings.items()})
             self.timings = timings
             if error is None:
                 self.built_gen = gen
@@ -158,6 +208,35 @@ class IdentityEngine:
         when CoralHub is slow or off, and must never sit on the setup path."""
         async with self._build_lock:
             return await self._build_coral()
+
+    async def async_rebuild_dino(self) -> None:
+        """DINOv3's recognizer only, for start-up (`__init__.py`): never raises, and a failure just
+        leaves the Coral recognizer answering (`recognizer_summary` says why)."""
+        async with self._build_lock:
+            await self._build_dino()
+
+    async def async_dino_startup(self) -> None:
+        """Start-up half of DINOv3: a first build attempt, then the unbounded embedding backfill
+        (which asks for a relearn once the gallery is embedded). Never raises."""
+        if self._dino is None:
+            return
+        try:
+            await self.async_rebuild_dino()
+            await self._dino.async_backfill()
+        except Exception:  # noqa: BLE001 -- the Coral recognizer keeps answering
+            _LOGGER.exception("The DINOv3 start-up work failed; the Coral recognizer stays in charge")
+
+    async def _build_dino(self) -> None:
+        if self._dino is None:
+            return
+        was_primary = self.backend == "dino"
+        await self._dino.async_rebuild()
+        if was_primary != (self.backend == "dino"):
+            _LOGGER.info(
+                "Kibble's primary recognizer is now %s%s",
+                self.backend,
+                "" if self.backend == "dino" else f" ({self._dino.error})",
+            )
 
     async def _build_histogram(self) -> None:
         training = await self._store.async_all_training_features()
@@ -183,6 +262,9 @@ class IdentityEngine:
         always reflects the recognizer actually answering classification calls. While CoralHub
         is configured but not answering, the histogram model is only a fallback and its accuracy
         is not worked out (see `async_rebuild_histogram`), so this is `None` for that stretch."""
+        if self.backend == "dino":
+            assert self._dino is not None
+            return self._dino.loo_accuracy(cat)
         if self.backend == "coral":
             assert self._coral is not None
             return self._coral.loo_accuracy(cat)
@@ -205,7 +287,11 @@ class IdentityEngine:
         (`store.py`'s own `WHERE reviewed=0` guard) -- a human's word always wins and this never
         overwrites it. `True` when the stored verdict actually changed."""
         verdict: identity.Verdict | None = None
-        if self._coral is not None:
+        if self._dino is not None:
+            verdict = await self._dino.async_classify_event(uid)
+            if verdict is not None and self._coral is not None:
+                await self._record_agreement(uid, verdict)
+        if verdict is None and self._coral is not None:
             verdict = await self._coral.async_classify_event(uid)
         if verdict is None:
             features = await self._store.async_features_for_event(uid)
@@ -232,6 +318,31 @@ class IdentityEngine:
             )
         )
 
+    async def _record_agreement(self, uid: str, dino: identity.Verdict) -> None:
+        """Runs the Coral recognizer on the same visit (it is cheap and its embeddings are
+        cached) and stores how often the two named the same cat, photo by photo. Pure
+        bookkeeping: never changes the answer, and a failure here is only logged."""
+        try:
+            assert self._coral is not None
+            coral = await self._coral.async_classify_event(uid)
+            if coral is None:
+                return
+            agree = disagree = one_sided = 0
+            for (d_label, _dc), (c_label, _cc) in zip(dino.per_sample, coral.per_sample):
+                if d_label is not None and c_label is not None:
+                    if d_label == c_label:
+                        agree += 1
+                    else:
+                        disagree += 1
+                elif d_label is not None or c_label is not None:
+                    one_sided += 1
+            await self._store.async_record_recognizer_agreement(
+                uid, dino.label, coral.label, agree, disagree, one_sided
+            )
+            self.agreement = await self._store.async_recognizer_agreement_summary()
+        except Exception:  # noqa: BLE001 -- bookkeeping must never break classification
+            _LOGGER.debug("Recording recognizer agreement for %s failed", uid, exc_info=True)
+
     async def async_replan_session(self, uid: str) -> bool:
         """Reconcile every part after classification, ingestion, or a human write."""
         scores = await self.async_subject_scores(uid) if sessions.SESSION_SPLIT_ENABLED else {}
@@ -241,7 +352,16 @@ class IdentityEngine:
         """Build one current engine score per subject id in this session family."""
         if not sessions.SESSION_SPLIT_ENABLED:
             return {}
-        if self.backend == "coral":
+        if self.backend == "dino":
+            assert self._dino is not None
+            dino_model = self._dino.model
+            assert dino_model is not None
+            model = dino_model
+            by_sid = await self._store.async_coral_features_by_sid_for_family(
+                uid, dino_identity.DINO_MODEL_ID, None
+            )
+            top_threshold, margin = dino_model.gate_top, dino_identity.GATE_MARGIN
+        elif self.backend == "coral":
             assert self._coral is not None
             model = self._coral.model
             assert model is not None

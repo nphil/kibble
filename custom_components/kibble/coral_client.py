@@ -63,7 +63,7 @@ class HealthStatus:
 class CoralHubClient:
     """One instance per config entry, constructed only when `coralhub_url` is set
     (`__init__.py`). Every image is sent as base64 JPEG; every embedding comes back
-    L2-normalised float32 (CoralHub's own contract, its README.md), handed back here as plain
+    float32 (CoralHub's own contract, its README.md: L2-normalised for the Edge TPU models, raw for the CPU-run DINOv3 one), handed back here as plain
     `list[float]` -- a caller that wants a `numpy` array or an `identity.pack`-style BLOB
     converts it itself, the same "wire format" vs. "what the model math wants" split
     `identity.py` already draws for its own face embeddings."""
@@ -82,15 +82,18 @@ class CoralHubClient:
             headers["Authorization"] = f"Bearer {self._token}"
         return headers
 
-    async def embed(self, model: str, images: list[bytes]) -> list[list[float]] | None:
+    async def embed(
+        self, model: str, images: list[bytes], *, batch_max: int = EMBED_BATCH_MAX
+    ) -> list[list[float]] | None:
         """Embeds `images` (raw JPEG bytes, any length) with `model`, transparently batching at
-        `EMBED_BATCH_MAX` and running the resulting batches concurrently (bounded by
-        `EMBED_CONCURRENCY`). One L2-normalised vector per image, in input order -- or `None`
+        `batch_max` (default `EMBED_BATCH_MAX`; the CPU-run DINOv3 model asks for smaller ones,
+        see `dino_identity.EMBED_BATCH`) and running the resulting batches concurrently (bounded by
+        `EMBED_CONCURRENCY`). One vector per image, in input order -- or `None`
         for the WHOLE call the moment any one batch fails, never a partial list a caller could
         silently misalign against its own `images`."""
         if not images:
             return []
-        chunks = [images[i : i + EMBED_BATCH_MAX] for i in range(0, len(images), EMBED_BATCH_MAX)]
+        chunks = [images[i : i + batch_max] for i in range(0, len(images), batch_max)]
         results: list[list[list[float]] | None] = [None] * len(chunks)
 
         async def _run(i: int, chunk: list[bytes]) -> None:
@@ -161,7 +164,7 @@ class CoralHubClient:
         self.last_error = str(last_err)
         if self._consecutive_failures == 1:
             _LOGGER.warning(
-                "CoralHub request failed, falling back to the histogram recognizer: %s", last_err
+                "CoralHub request failed, the next recognizer takes over: %s", last_err
             )
         else:
             _LOGGER.debug(

@@ -199,6 +199,35 @@ CoralHub server is configured, falling back to the histogram engine above automa
 is not configured or unreachable -- see `docs/41-coral-recognition.md` for the full design and
 the live-data comparison that justified turning it on.
 
+## Recognizers (0.29.9): DINOv3 first, Coral second, histogram last
+
+`dino_identity.py` is the primary recognizer when CoralHub is configured and has the
+`dinov3_vits16_224_v1_cpu` model (CoralHub 1.3+; it runs on CoralHub's CPU, see its README). It
+follows `notes/design/catid-experiment-2026-12.md`: frozen DINOv3 ViT-S/16 embedding of the BODY
+crop (768 numbers), standardised, one regularised logistic regression (`C = 0.003`, classes
+balanced) per lighting mode (day / ir), a visit answered by fusing its photos' log-probabilities and
+gated by a cut-off **tuned on out-of-fold visit predictions for >= 98% precision** at every relearn
+(never a fixed number). On the experiment's visit-grouped folds it is right on about 97% of photos
+when forced to answer (the Coral centroids: 76%; infrared 97% vs 64%).
+
+- **Order and fallback.** `IdentityEngine` asks DINOv3, then Coral, then the histogram model; a bare
+  `None` (not built, CoralHub down, model missing, gallery still embedding) falls to the next one
+  automatically. `Recognizer.dino.reason_unavailable` says why. DINOv3 has its own CoralHub client,
+  so a CoralHub without the model silences DINOv3 only, never Coral. DINOv3 answers only once 98% of
+  the training gallery is embedded (about 0.1-0.25 s per crop on CoralHub's CPU, a few minutes for
+  the first 1,500 photos, in the background; each crop is embedded once, `coral_embeddings`).
+- **Wrong labels.** A photo whose own label gets an out-of-fold probability below 0.30 is a
+  *suspect*: left out of the final fit (at most 10% of a class) and listed in `suspects` (the
+  "double-check these" source). Held-out numbers per cat and lighting are in
+  `last.recognizer.dino.holdout`; the cat cards' "accuracy" is the same figure through the photo gate.
+- **Agreement.** Every recheck of an unreviewed visit also runs Coral and stores, per visit
+  (`recognizer_agreement`, schema 13, overwritten each time), how many photos both named the same
+  cat / different cats / only one answered. `Recognizer.agreement` shows the totals.
+- **Training-set size.** `TRAINING_HARD_CAP_PER_CAT` 600 -> 1200. The model is limited by how many
+  different visits it has seen, not by photo count (one visit can have 140 near-identical photos),
+  it trains in about a second at this size, and the old ceiling dropped the oldest visit whenever a
+  new label arrived. Past the ceiling the visit with the most photos is thinned first.
+
 ## Learning (0.29.7)
 
 Every label used to start a full relearn on the one store thread: model rebuild, an O(n^2)
@@ -246,8 +275,21 @@ type Learning = {
   last: null | { finished: number; duration: number; answers: number;
                  learned: Record<string, number>;   // cat -> +/- photos
                  renamed: number; rechecked: number;
-                 stages: Stages };
+                 stages: Stages;
+                 recognizer: Recognizer };   // as it stood when the pass finished (with `holdout`)
   error: string | null;
+  recognizer: Recognizer;    // live: who answers now, and why not DINOv3 if it does not
+};
+
+type Recognizer = {
+  primary: "dino" | "coral" | "histogram";
+  dino?: { available: boolean; reason_unavailable: string | null;
+           photos_embedded: number; photos_total: number;
+           gate?: number; gate_reached_precision_target?: boolean;
+           suspect_photos?: number; left_out_of_fit?: number;
+           holdout?: object };            // held-out numbers per lighting and cat, last pass only
+  agreement: { visits: number; agree: number; disagree: number; one_sided: number;
+               visits_agree: number; visits_differ: number };  // Kibble DINOv3 vs Coral, unreviewed visits
 };
 
 type Stages = {                // milliseconds spent in each stage of the last pass
@@ -258,6 +300,8 @@ type Stages = {                // milliseconds spent in each stage of the last p
   coral_build_ms?: number; coral_loo_ms?: number;   // only with CoralHub configured
   rebuild_skipped?: true;      // the models already matched the generation, nothing rebuilt
   coral_requests?: { calls: number; crops: number; ms: number; reused: number };
+  dino_health_ms?: number; dino_embed_ms?: number; dino_load_ms?: number;
+  dino_build_ms?: number; dino_folds_ms?: number; dino_fit_ms?: number;   // with DINOv3 ready
   recheck_ms: number; snapshot_ms: number;
 };
 ```

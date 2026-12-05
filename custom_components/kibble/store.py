@@ -40,7 +40,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from . import autolearn, coral_identity, crop_geometry, identity, photo_queue, sessions
+from . import autolearn, coral_identity, crop_geometry, dino_identity, identity, photo_queue, sessions
 from .const import DOMAIN
 
 if TYPE_CHECKING:
@@ -48,7 +48,7 @@ if TYPE_CHECKING:
 
 _LOGGER = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 12
+SCHEMA_VERSION = 13
 
 MEDIA_CAP_BYTES = 2 * 1024 * 1024 * 1024  # 2 GiB guard, docs/36-ai-pipeline.md
 MEDIA_CAP_TARGET_RATIO = 0.9  # purge down to 90% of the cap, not to the line
@@ -59,7 +59,12 @@ MEDIA_CAP_TARGET_RATIO = 0.9  # purge down to 90% of the cap, not to the line
 # is gone and the cat is *still* over the hard cap does eviction reach into them, oldest first.
 # See `_select_eviction_candidates`'s docstring for the full algorithm.
 TRAINING_CAP_PER_CAT = 400
-TRAINING_HARD_CAP_PER_CAT = 600
+# 600 -> 1200 in 0.29.9 (docs/36-ai-pipeline.md, "Training-set size"): the DINOv3 recognizer is
+# limited by how many different VISITS it has seen, not by photo count, and it trains in about a
+# second at this size; the old ceiling made every new label push out the oldest visit (Kitty sat
+# on it) although the camera-move test showed old-view photos still help. Past the ceiling
+# `_select_eviction_candidates` now thins the visit with the most photos, never a whole old visit.
+TRAINING_HARD_CAP_PER_CAT = 1200
 # Whole-store training-set budget, independent of per-cat counts -- guards against many-cat
 # growth the per-cat cap alone would not bound. Same soft/hard split and eviction order as the
 # per-cat cap, just measured in bytes across every cat's pool at once (`_training_file_bytes`).
@@ -322,8 +327,16 @@ def _select_eviction_candidates(
     remaining = len(candidates) - len(evict_auto)
     evict_protected: list[TrainingCandidate] = []
     if remaining > hard_cap:
-        hard_excess = remaining - hard_cap
-        evict_protected = sorted(protected, key=lambda c: c.created)[:hard_excess]
+        # Past the ceiling: take the oldest photo of whichever visit currently has the most, one
+        # at a time, so a long visit is thinned and a small old visit is never dropped whole.
+        by_visit: dict[str, list[TrainingCandidate]] = {}
+        for c in sorted(protected, key=lambda c: c.created):
+            by_visit.setdefault(dino_identity.training_group(c.uid), []).append(c)
+        for _ in range(remaining - hard_cap):
+            biggest = max(by_visit.values(), key=len, default=None)
+            if not biggest:
+                break
+            evict_protected.append(biggest.pop(0))
     return [c.uid for c in (*evict_auto, *evict_protected)]
 
 
@@ -629,6 +642,20 @@ class _SyncStore:
             -- deleted once `reconcile_session_training` succeeded, so a crash between the two can
             -- never leave a "Can't tell"/"Don't use" photo in the gallery.
             CREATE TABLE IF NOT EXISTS learning_queue(session_uid TEXT PRIMARY KEY);
+            -- Schema version 13 (docs/36-ai-pipeline.md, "Recognizers"): how often the DINOv3
+            -- recognizer and the Coral one gave the same answer for a visit still waiting for a
+            -- human. One row per visit, overwritten on every relearn's recheck, so a visit is
+            -- never counted twice. Photo counts: both named a cat and agreed / disagreed / only
+            -- one of them answered.
+            CREATE TABLE IF NOT EXISTS recognizer_agreement(
+                event_uid TEXT PRIMARY KEY,
+                dino_label TEXT,
+                coral_label TEXT,
+                photos_agree INTEGER NOT NULL,
+                photos_disagree INTEGER NOT NULL,
+                photos_one_sided INTEGER NOT NULL,
+                updated INTEGER NOT NULL
+            );
             """
         )
         # `feeds` predates `amount1`/`amount2`/`food1`/`food2`/`single` (schema version 1 --
@@ -1573,7 +1600,7 @@ class _SyncStore:
         except FileNotFoundError:
             return None
 
-    def training_rows_needing_coral(self, body_model: str, face_model: str, limit: int) -> list[dict[str, Any]]:
+    def training_rows_needing_coral(self, body_model: str, face_model: str | None, limit: int) -> list[dict[str, Any]]:
         """Up to `limit` TRUSTWORTHY training rows (same source-crop-trustworthy filter as
         `all_training_features`) still missing a cached Coral embedding for the currently
         configured models, newest first, each carrying whichever crop's bytes still need
@@ -1592,7 +1619,7 @@ class _SyncStore:
                 r["body"] is not None and self.coral_embedding("training", r["uid"], "body", body_model) is None
             )
             need_face = (
-                r["face"] is not None and self.coral_embedding("training", r["uid"], "face", face_model) is None
+                face_model is not None and r["face"] is not None and self.coral_embedding("training", r["uid"], "face", face_model) is None
             )
             if not need_body and not need_face:
                 continue
@@ -1603,7 +1630,7 @@ class _SyncStore:
             })
         return out
 
-    def samples_needing_coral(self, body_model: str, face_model: str, limit: int) -> list[dict[str, Any]]:
+    def samples_needing_coral(self, body_model: str, face_model: str | None, limit: int) -> list[dict[str, Any]]:
         """Up to `limit` samples of a still-reclassifiable (unreviewed) event, newest first,
         still missing a cached Coral embedding -- a REVIEWED event is frozen and never
         reclassified (`events_for_reclassify`'s own `WHERE reviewed=0`), so embedding its
@@ -1622,7 +1649,7 @@ class _SyncStore:
                 r["body"] is not None and self.coral_embedding("sample", r["uid"], "body", body_model) is None
             )
             need_face = (
-                r["face"] is not None and self.coral_embedding("sample", r["uid"], "face", face_model) is None
+                face_model is not None and r["face"] is not None and self.coral_embedding("sample", r["uid"], "face", face_model) is None
             )
             if not need_body and not need_face:
                 continue
@@ -1634,7 +1661,7 @@ class _SyncStore:
         return out
 
     def samples_needing_coral_for_event(
-        self, event_uid: str, body_model: str, face_model: str
+        self, event_uid: str, body_model: str, face_model: str | None
     ) -> list[dict[str, Any]]:
         """Every sample of `event_uid` still missing a cached Coral embedding, unconditionally
         (the caller already chose to classify this exact event) -- `CoralRecognizer.
@@ -1648,7 +1675,7 @@ class _SyncStore:
                 r["body"] is not None and self.coral_embedding("sample", r["uid"], "body", body_model) is None
             )
             need_face = (
-                r["face"] is not None and self.coral_embedding("sample", r["uid"], "face", face_model) is None
+                face_model is not None and r["face"] is not None and self.coral_embedding("sample", r["uid"], "face", face_model) is None
             )
             if not need_body and not need_face:
                 continue
@@ -1660,7 +1687,7 @@ class _SyncStore:
         return out
 
     def all_training_coral_features(
-        self, body_model: str, face_model: str
+        self, body_model: str, face_model: str | None
     ) -> list[tuple[str, coral_identity.CoralFeatures]]:
         """Mirrors `all_training_features` (same source-crop-trustworthy filter) but reads
         cached Coral embeddings instead of the histogram BLOBs -- `CoralRecognizer.
@@ -1674,7 +1701,7 @@ class _SyncStore:
             if r["source"] in ("label", "auto") and not self._training_row_crop_trustworthy(r["uid"]):
                 continue
             body_blob = self.coral_embedding("training", r["uid"], "body", body_model) if r["body"] else None
-            face_blob = self.coral_embedding("training", r["uid"], "face", face_model) if r["face"] else None
+            face_blob = self.coral_embedding("training", r["uid"], "face", face_model) if r["face"] and face_model else None
             if body_blob is None and face_blob is None:
                 continue
             out.append((
@@ -1686,7 +1713,7 @@ class _SyncStore:
         return out
 
     def coral_features_for_event(
-        self, event_uid: str, body_model: str, face_model: str
+        self, event_uid: str, body_model: str, face_model: str | None
     ) -> list[coral_identity.CoralFeatures]:
         """One `CoralFeatures` per sample of `event_uid`, in capture order -- mirrors
         `features_for_event`'s own shape, for `CoralRecognizer.async_classify_event`."""
@@ -1696,14 +1723,14 @@ class _SyncStore:
         out: list[coral_identity.CoralFeatures] = []
         for r in rows:
             body_blob = self.coral_embedding("sample", r["uid"], "body", body_model) if r["body"] else None
-            face_blob = self.coral_embedding("sample", r["uid"], "face", face_model) if r["face"] else None
+            face_blob = self.coral_embedding("sample", r["uid"], "face", face_model) if r["face"] and face_model else None
             out.append(coral_identity.CoralFeatures(
                 body_emb=identity.unpack(body_blob), face_emb=identity.unpack(face_blob), mode=r["mode"]
             ))
         return out
 
     def coral_features_by_sid_for_family(
-        self, uid: str, body_model: str, face_model: str
+        self, uid: str, body_model: str, face_model: str | None
     ) -> dict[int, list[coral_identity.CoralFeatures]]:
         """Coral-backed mirror of `features_by_sid_for_family` for per-subject session scoring."""
         family_uids = self._family_uids(uid)
@@ -1716,11 +1743,63 @@ class _SyncStore:
         out: dict[int, list[coral_identity.CoralFeatures]] = {}
         for r in rows:
             body_blob = self.coral_embedding("sample", r["uid"], "body", body_model) if r["body"] else None
-            face_blob = self.coral_embedding("sample", r["uid"], "face", face_model) if r["face"] else None
+            face_blob = self.coral_embedding("sample", r["uid"], "face", face_model) if r["face"] and face_model else None
             out.setdefault(r["sid"], []).append(coral_identity.CoralFeatures(
                 body_emb=identity.unpack(body_blob), face_emb=identity.unpack(face_blob), mode=r["mode"]
             ))
         return out
+
+    def training_embedding_counts(self, model_id: str) -> tuple[int, int]:
+        """`(embedded, eligible)` body crops of the TRUSTWORTHY training rows for `model_id` --
+        how far the DINOv3 gallery is from complete (it only answers once nearly all of it is)."""
+        have = total = 0
+        for r in self.conn.execute("SELECT uid, source, body FROM training WHERE body IS NOT NULL"):
+            if r["source"] in ("label", "auto") and not self._training_row_crop_trustworthy(r["uid"]):
+                continue
+            total += 1
+            have += self.coral_embedding("training", r["uid"], "body", model_id) is not None
+        return have, total
+
+    def all_training_dino_embeddings(self, model_id: str) -> list[dino_identity.TrainingEmbedding]:
+        """The DINOv3 gallery: one entry per trustworthy training row whose body crop is
+        embedded, with the visit it belongs to (never split between folds)."""
+        out: list[dino_identity.TrainingEmbedding] = []
+        for r in self.conn.execute("SELECT uid, cat, source, body, mode FROM training WHERE body IS NOT NULL"):
+            if r["source"] in ("label", "auto") and not self._training_row_crop_trustworthy(r["uid"]):
+                continue
+            blob = self.coral_embedding("training", r["uid"], "body", model_id)
+            emb = identity.unpack(blob)
+            if emb is None:
+                continue
+            out.append(dino_identity.TrainingEmbedding(
+                uid=r["uid"], label=r["cat"], group=dino_identity.training_group(r["uid"]),
+                mode=r["mode"], emb=emb,
+            ))
+        return out
+
+    def record_recognizer_agreement(
+        self, event_uid: str, dino_label: str | None, coral_label: str | None,
+        agree: int, disagree: int, one_sided: int,
+    ) -> None:
+        self.conn.execute(
+            "INSERT OR REPLACE INTO recognizer_agreement(event_uid, dino_label, coral_label, "
+            "photos_agree, photos_disagree, photos_one_sided, updated) VALUES (?,?,?,?,?,?,?)",
+            (event_uid, dino_label, coral_label, agree, disagree, one_sided, _now()),
+        )
+        self.conn.commit()
+
+    def recognizer_agreement_summary(self) -> dict[str, int]:
+        """Totals over the visits that still exist and are still unreviewed: photos where both
+        recognizers named a cat and agreed / disagreed / only one answered, and the same per
+        visit (`visits_*`: both decided the visit and matched, both decided and differ)."""
+        row = self.conn.execute(
+            "SELECT COUNT(*) AS visits, COALESCE(SUM(a.photos_agree),0) AS agree, "
+            "COALESCE(SUM(a.photos_disagree),0) AS disagree, COALESCE(SUM(a.photos_one_sided),0) AS one_sided, "
+            "COALESCE(SUM(a.dino_label IS NOT NULL AND a.dino_label = a.coral_label),0) AS visits_agree, "
+            "COALESCE(SUM(a.dino_label IS NOT NULL AND a.coral_label IS NOT NULL AND a.dino_label != a.coral_label),0) AS visits_differ "
+            "FROM recognizer_agreement a JOIN events e ON e.uid = a.event_uid WHERE e.reviewed = 0"
+        ).fetchone()
+        return {k: int(row[k]) for k in row.keys()}
 
     # --- thumbnail / row shaping -------------------------------------------------------------
 
@@ -3990,34 +4069,51 @@ class KibbleStore:
         await self._run(self._sync.set_coral_embeddings, row_kind, list(items))
 
     async def async_training_rows_needing_coral(
-        self, body_model: str, face_model: str, limit: int
+        self, body_model: str, face_model: str | None, limit: int
     ) -> list[dict[str, Any]]:
         return await self._run(self._sync.training_rows_needing_coral, body_model, face_model, limit)
 
     async def async_samples_needing_coral(
-        self, body_model: str, face_model: str, limit: int
+        self, body_model: str, face_model: str | None, limit: int
     ) -> list[dict[str, Any]]:
         return await self._run(self._sync.samples_needing_coral, body_model, face_model, limit)
 
     async def async_samples_needing_coral_for_event(
-        self, event_uid: str, body_model: str, face_model: str
+        self, event_uid: str, body_model: str, face_model: str | None
     ) -> list[dict[str, Any]]:
         return await self._run(self._sync.samples_needing_coral_for_event, event_uid, body_model, face_model)
 
     async def async_all_training_coral_features(
-        self, body_model: str, face_model: str
+        self, body_model: str, face_model: str | None
     ) -> list[tuple[str, coral_identity.CoralFeatures]]:
         return await self._run(self._sync.all_training_coral_features, body_model, face_model)
 
     async def async_coral_features_for_event(
-        self, event_uid: str, body_model: str, face_model: str
+        self, event_uid: str, body_model: str, face_model: str | None
     ) -> list[coral_identity.CoralFeatures]:
         return await self._run(self._sync.coral_features_for_event, event_uid, body_model, face_model)
 
     async def async_coral_features_by_sid_for_family(
-        self, uid: str, body_model: str, face_model: str
+        self, uid: str, body_model: str, face_model: str | None
     ) -> dict[int, list[coral_identity.CoralFeatures]]:
         return await self._run(self._sync.coral_features_by_sid_for_family, uid, body_model, face_model)
+
+    async def async_training_embedding_counts(self, model_id: str) -> tuple[int, int]:
+        return await self._run(self._sync.training_embedding_counts, model_id)
+
+    async def async_all_training_dino_embeddings(self, model_id: str) -> list[dino_identity.TrainingEmbedding]:
+        return await self._run(self._sync.all_training_dino_embeddings, model_id)
+
+    async def async_record_recognizer_agreement(
+        self, event_uid: str, dino_label: str | None, coral_label: str | None,
+        agree: int, disagree: int, one_sided: int,
+    ) -> None:
+        await self._run(
+            self._sync.record_recognizer_agreement, event_uid, dino_label, coral_label, agree, disagree, one_sided
+        )
+
+    async def async_recognizer_agreement_summary(self) -> dict[str, int]:
+        return await self._run(self._sync.recognizer_agreement_summary)
 
     # card-facing queries ---------------------------------------------------------------------
 

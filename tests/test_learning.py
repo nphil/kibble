@@ -58,8 +58,8 @@ _INSERT_PHOTO = (
     "VALUES (?, ?, ?, 'b.jpg', NULL, NULL, 0.9)"
 )
 
-STATUS_KEYS = {"state", "pending", "done", "total", "starts_at", "retry_at", "started", "last", "error"}
-RESULT_KEYS = {"finished", "duration", "answers", "learned", "renamed", "rechecked", "stages"}
+STATUS_KEYS = {"state", "pending", "done", "total", "starts_at", "retry_at", "started", "last", "error", "recognizer"}
+RESULT_KEYS = {"finished", "duration", "answers", "learned", "renamed", "rechecked", "stages", "recognizer"}
 
 
 class FakeEngine:
@@ -79,6 +79,9 @@ class FakeEngine:
         self.gate: asyncio.Event | None = None  # while set up, a rebuild waits for it
         self.recheck_gate: asyncio.Event | None = None  # ... and so does a recheck
         self.visits = 4  # what a recheck reports: this many visits, one progress tick each
+
+    def recognizer_summary(self, *, detail: bool = False) -> dict[str, object]:
+        return {"primary": "coral"}
 
     async def async_rebuild(self, gen: int | None = None) -> str | None:
         self.rebuilds.append(gen)
@@ -239,7 +242,7 @@ async def test_a_manager_that_has_not_started_is_idle_and_empty(make_rig) -> Non
     rig = await make_rig()
     assert rig.manager.status() == {
         "state": "idle", "pending": 0, "done": None, "total": None, "starts_at": None,
-        "retry_at": None, "started": None, "last": None, "error": None,
+        "retry_at": None, "started": None, "last": None, "error": None, "recognizer": {"primary": "coral"},
     }  # fmt: skip
     assert set(rig.manager.status()) == STATUS_KEYS
     assert STATES == ("idle", "waiting", "learning", "rechecking", "retrying")
