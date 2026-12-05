@@ -92,6 +92,7 @@ from .const import (
 from .coordinator import KibbleConfigEntry, KibbleCoordinator
 from .coral_client import CoralHubClient
 from .coral_identity import CoralRecognizer
+from .dino_identity import DinoRecognizer
 from .eating_clips import ClipLinker
 from .errors import (
     raise_agent_action_failed,
@@ -406,11 +407,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: KibbleConfigEntry) -> bo
     store = KibbleStore(hass, entry.entry_id)
     coralhub_url = (entry.options.get(CONF_CORALHUB_URL) or "").strip()
     coral_recognizer: CoralRecognizer | None = None
+    dino_recognizer: DinoRecognizer | None = None
     if coralhub_url:
         coralhub_token = (entry.options.get(CONF_CORALHUB_TOKEN) or "").strip()
         coralhub_client = CoralHubClient(hass, coralhub_url, coralhub_token)
         coral_recognizer = CoralRecognizer(hass, store, coralhub_client)
-    engine = IdentityEngine(hass, store, coral_recognizer)
+        # Its own client: a CoralHub without the DINOv3 model must only silence DINOv3, never
+        # make the Coral recognizer think CoralHub is down.
+        dino_recognizer = DinoRecognizer(hass, store, CoralHubClient(hass, coralhub_url, coralhub_token))
+    engine = IdentityEngine(hass, store, coral_recognizer, dino_recognizer)
     clip_linker = ClipLinker(hass, entry, store)
     vision_judge = VisionJudge(hass, entry, store)
     ingestor = Ingestor(hass, entry.entry_id, client, store, engine, clip_linker, vision_judge)
@@ -435,6 +440,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: KibbleConfigEntry) -> bo
         # gallery changed (`CoralRecognizer.async_backfill`'s own docstring), and the learning
         # job then rebuilds the models.
         coral_recognizer.on_progress = store.async_touch_training_generation
+    if dino_recognizer is not None:
+        dino_recognizer.on_progress = store.async_touch_training_generation
     entry.runtime_data = coordinator
     await coordinator.async_setup_store()
     # Fills any blank cat coat description (Contract 3), as its own background task -- never
@@ -567,7 +574,10 @@ async def _async_coral_startup(
         error = str(err) or type(err).__name__
     if error is not None:
         await store.async_touch_training_generation()
-    await recognizer.async_backfill()
+    # DINOv3 (docs/36-ai-pipeline.md): the primary recognizer once its model is built; it embeds
+    # the gallery in the background beside the Coral backfill, and until it is ready the Coral
+    # recognizer answers.
+    await asyncio.gather(recognizer.async_backfill(), engine.async_dino_startup())
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: KibbleConfigEntry) -> bool:

@@ -322,6 +322,61 @@ async def test_a_real_coral_verdict_is_used_even_when_inconclusive_never_falls_b
     )
 
 
+class _FakeDino(_FakeCoralRecognizer):
+    available = True
+
+
+async def test_dino_answers_first_and_the_agreement_with_coral_is_recorded_per_photo() -> None:
+    calls: list[tuple] = []
+    agreement: list[tuple] = []
+
+    class _Store:
+        async def async_sample_uids_ordered(self, event_uid: str):
+            return ["e1-s1", "e1-s2", "e1-s3"]
+
+        async def async_set_event_classification(self, uid, **kwargs) -> bool:
+            calls.append((uid, kwargs))
+            return True
+
+        async def async_record_recognizer_agreement(self, uid, d, c, agree, disagree, one_sided):
+            agreement.append((uid, d, c, agree, disagree, one_sided))
+
+        async def async_recognizer_agreement_summary(self):
+            return {"visits": 1}
+
+    dino = _FakeDino(identity.Verdict("Kitty", 0.97, [("Kitty", 0.9), ("Kitty", 0.8), ("Pancake", 0.6)]))
+    coral = _FakeCoralRecognizer(identity.Verdict("Pancake", 0.8, [("Kitty", 0.7), ("Pancake", 0.7), (None, None)]))
+    engine = IdentityEngine(_FakeHass(), _Store(), coral=coral, dino=dino)
+
+    await engine.async_classify_event("e1")
+
+    assert calls[0][1]["cat"] == "Kitty", "DINOv3's answer wins; Coral's is only compared"
+    assert agreement == [("e1", "Kitty", "Pancake", 1, 1, 1)]
+    assert engine.agreement == {"visits": 1}
+
+
+async def test_coral_answers_when_dino_cannot_and_no_agreement_is_recorded() -> None:
+    calls: list[tuple] = []
+
+    class _Store:
+        async def async_sample_uids_ordered(self, event_uid: str):
+            return ["e1-s1"]
+
+        async def async_set_event_classification(self, uid, **kwargs) -> bool:
+            calls.append((uid, kwargs))
+            return True
+
+    engine = IdentityEngine(
+        _FakeHass(), _Store(),
+        coral=_FakeCoralRecognizer(identity.Verdict("Pancake", 0.9, [("Pancake", 0.9)])),
+        dino=_FakeDino(None),
+    )
+
+    await engine.async_classify_event("e1")
+
+    assert calls[0][1]["cat"] == "Pancake"
+
+
 async def test_falls_back_to_the_histogram_model_when_coral_returns_bare_none() -> None:
     calls: list[tuple] = []
 

@@ -137,6 +137,7 @@ class LearningManager:
             "started": self._started if running else None,
             "last": self._last,
             "error": self._error,
+            "recognizer": self._engine.recognizer_summary(),
         }
 
     def subscribe(self, listener: Callable[[dict[str, Any]], None]) -> Callable[[], None]:
@@ -335,6 +336,7 @@ class LearningManager:
             "renamed": outcome["renamed"],
             "rechecked": outcome["rechecked"],
             "stages": stages,
+            "recognizer": engine.recognizer_summary(detail=True),
         }
         if coral_error is None:
             await store.async_learning_complete(gen=target, answers=answers, result=result, counts=counts)

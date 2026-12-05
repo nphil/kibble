@@ -799,7 +799,7 @@ class KibbleLearningSensor(KibbleEntity, SensorEntity):
     _attr_device_class = SensorDeviceClass.ENUM
     _attr_options = list(LEARNING_STATES)
     _unrecorded_attributes = frozenset(
-        {"pending", "done", "total", "starts_at", "retry_at", "started", "last", "error"}
+        {"pending", "done", "total", "starts_at", "retry_at", "started", "last", "error", "recognizer"}
     )
 
     def __init__(self, coordinator: KibbleCoordinator) -> None:
