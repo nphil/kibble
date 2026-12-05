@@ -40,7 +40,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from . import autolearn, coral_identity, crop_geometry, dino_identity, identity, photo_queue, sessions
+from . import autolearn, coral_identity, crop_geometry, dino_identity, double_check, identity, photo_queue, sessions
 from .const import DOMAIN
 
 if TYPE_CHECKING:
@@ -48,7 +48,7 @@ if TYPE_CHECKING:
 
 _LOGGER = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 13
+SCHEMA_VERSION = 14
 
 MEDIA_CAP_BYTES = 2 * 1024 * 1024 * 1024  # 2 GiB guard, docs/36-ai-pipeline.md
 MEDIA_CAP_TARGET_RATIO = 0.9  # purge down to 90% of the cap, not to the line
@@ -690,6 +690,9 @@ class _SyncStore:
             # Schema version 12: the sample's OWN full frame (`<date>/e<id>-scene-<k>.jpg`),
             # shared by a photo and its companions from one frame. NULL = none kept.
             ("scene", "TEXT"),
+            # Schema version 14: a person confirmed this photo's label a second time (the
+            # "double-check these" screen), so the recognizer never doubts it again.
+            ("checked", "INTEGER NOT NULL DEFAULT 0"),
         ):
             if column not in sample_columns:
                 self.conn.execute(f"ALTER TABLE samples ADD COLUMN {column} {decl}")
@@ -1764,6 +1767,10 @@ class _SyncStore:
         """The DINOv3 gallery: one entry per trustworthy training row whose body crop is
         embedded, with the visit it belongs to (never split between folds)."""
         out: list[dino_identity.TrainingEmbedding] = []
+        checked = {
+            f"{r['uid']}{double_check.TRAINING_SUFFIX}"
+            for r in self.conn.execute("SELECT uid FROM samples WHERE checked=1")
+        }
         for r in self.conn.execute("SELECT uid, cat, source, body, mode FROM training WHERE body IS NOT NULL"):
             if r["source"] in ("label", "auto") and not self._training_row_crop_trustworthy(r["uid"]):
                 continue
@@ -1773,7 +1780,7 @@ class _SyncStore:
                 continue
             out.append(dino_identity.TrainingEmbedding(
                 uid=r["uid"], label=r["cat"], group=dino_identity.training_group(r["uid"]),
-                mode=r["mode"], emb=emb,
+                mode=r["mode"], emb=emb, checked=r["uid"] in checked,
             ))
         return out
 
@@ -3051,6 +3058,7 @@ class _SyncStore:
         sample_uid: str,
         label: str,
         scores: Mapping[int, sessions.IdentityScores] | None = None,
+        checked: bool | None = None,
     ) -> dict[str, Any] | None:
         """Saves one photo's answer -- the unit of review (docs/36-ai-pipeline.md, "One photo per
         screen") -- and returns `{"sample", "visit"}`: the photo as it now stands and what the
@@ -3063,9 +3071,15 @@ class _SyncStore:
         The answer is durable before anything else happens (the visit's `learning_queue` row
         commits with it); the visit's identity and the training gallery are then brought in line
         straight away, and the model itself relearns later, in the learning job. Idempotent:
-        saying what the photo already says writes nothing and wakes nothing."""
+        saying what the photo already says writes nothing and wakes nothing.
+
+        `checked` is the "double-check these" screen's mark: `True` says a person has now confirmed
+        this photo's label a second time (it was re-answered or kept), so the recognizer never
+        doubts it again; `False` takes the mark back (undo); `None` leaves it alone. Keeping the
+        label as it is with `checked` set is therefore a real change (the recognizer learns the
+        label is trustworthy), but never a change of the answer itself."""
         row = self.conn.execute(
-            "SELECT uid, event_uid, review, guess FROM samples WHERE uid=?", (sample_uid,)
+            "SELECT uid, event_uid, review, guess, checked FROM samples WHERE uid=?", (sample_uid,)
         ).fetchone()
         if row is None:
             return None
@@ -3076,14 +3090,22 @@ class _SyncStore:
         elif label not in (LABEL_FOLLOW, _NOT_A_CAT, LABEL_SKIP) and label not in known:
             raise ValueError(f"unknown cat: {label}")
         review = None if label == LABEL_FOLLOW else label
-        if row["review"] == review:
-            return self._label_sample_result(sample_uid)
         generation = self._training_generation()
+        mark = checked is not None and checked != bool(row["checked"])
+        if row["review"] == review:
+            if mark:
+                self.conn.execute("UPDATE samples SET checked=? WHERE uid=?", (int(checked), sample_uid))
+                self._bump_training_generation()  # the gate calibration reads the mark
+                self._count_answers(generation)
+            return self._label_sample_result(sample_uid)
         found = self._session_and_parts(row["event_uid"])
         self.conn.execute(
             "UPDATE samples SET review=?, review_src=? WHERE uid=?",
             (review, None if review is None else "photo", sample_uid),
         )
+        if mark:
+            self.conn.execute("UPDATE samples SET checked=? WHERE uid=?", (int(checked), sample_uid))
+            self._bump_training_generation()
         if found is not None:
             self._queue_reconcile(found[0]["uid"])
         self.conn.commit()
@@ -3322,6 +3344,71 @@ class _SyncStore:
             "items": items, "remaining": page.remaining, "visits": page.total_visits,
             "cursor": page.cursor, "has_more": page.has_more,
         }
+
+    # --- kibble/review/doubts ------------------------------------------------------------------
+
+    def _doubt_candidates(self, suspects: Sequence[Mapping[str, Any]]) -> dict[str, tuple[str, bool]]:
+        """For each suspect's photo that can still be shown: `(its training label, checked)`. Only a
+        person's own training row (`source == "label"`) of a photo that still exists with a
+        picture counts."""
+        uids = [
+            sample_uid for suspect in suspects
+            if (sample_uid := double_check.sample_uid_of(str(suspect["uid"]))) is not None
+        ]
+        found: dict[str, tuple[str, bool]] = {}
+        for offset in range(0, len(uids), 500):
+            chunk = uids[offset : offset + 500]
+            marks = ",".join("?" * len(chunk))
+            for r in self.conn.execute(
+                "SELECT s.uid, s.checked, t.cat FROM samples s JOIN training t ON t.uid = s.uid || ? "
+                f"WHERE s.uid IN ({marks}) AND t.source = 'label' AND (s.body IS NOT NULL OR s.face IS NOT NULL)",
+                (double_check.TRAINING_SUFFIX, *chunk),
+            ):
+                found[r["uid"]] = (r["cat"], bool(r["checked"]))
+        return found
+
+    def double_check_page(
+        self, suspects: Sequence[Mapping[str, Any]], *, limit: int, cursor: str | None
+    ) -> dict[str, Any]:
+        """One page of the "double-check these" list in the review queue's item shape, plus each
+        item's `doubt` (`label` the person gave, `model_says`, `model_probability`). `suspects` is
+        the ranking the last relearn produced; nothing is computed here and nothing is written."""
+        doubts = double_check.standing_doubts(suspects, self._doubt_candidates(suspects))
+        page = double_check.page(doubts, cursor=cursor, limit=limit)
+        items: list[dict[str, Any]] = []
+        visits: set[str] = set()
+        for doubt in page.entries:
+            sample = self._sample_dict(doubt.sample_uid)
+            event = self.conn.execute("SELECT * FROM events WHERE uid=?", (self._sample_event_uid(doubt.sample_uid),)).fetchone()
+            session = self._session_row(event)
+            part_eats = self.conn.execute(
+                "SELECT 1 FROM events WHERE parent_uid=? AND kind='eat' LIMIT 1", (session["uid"],)
+            ).fetchone()
+            own_scene = sample["scene"]
+            items.append(
+                {
+                    "sample": sample,
+                    "visit": {
+                        "uid": session["uid"], "start": session["start"],
+                        "kind": "eat" if part_eats or session["kind"] == "eat" else "visit",
+                        "scene": own_scene if own_scene is not None else _asset(self.entry_id, session["scene"]),
+                        "scene_exact": own_scene is not None,
+                        "in_scene": own_scene is not None and sample["box"] is not None,
+                    },
+                    "doubt": {
+                        "label": doubt.label, "model_says": doubt.model_says,
+                        "model_probability": doubt.model_probability,
+                    },
+                }
+            )
+            visits.add(session["uid"])
+        return {
+            "items": items, "remaining": page.remaining, "visits": len(visits),
+            "cursor": page.cursor, "has_more": page.has_more,
+        }
+
+    def _sample_event_uid(self, sample_uid: str) -> str:
+        return self.conn.execute("SELECT event_uid FROM samples WHERE uid=?", (sample_uid,)).fetchone()["event_uid"]
 
     # --- kibble/cats ---------------------------------------------------------------------------
 
@@ -4179,8 +4266,16 @@ class KibbleStore:
         sample_uid: str,
         label: str,
         scores: Mapping[int, sessions.IdentityScores] | None = None,
+        checked: bool | None = None,
     ) -> dict[str, Any] | None:
-        return await self._run(self._sync.label_sample, sample_uid, label, scores)
+        return await self._run(self._sync.label_sample, sample_uid, label, scores, checked)
+
+    async def async_double_check_page(
+        self, suspects: Sequence[Mapping[str, Any]], *, limit: int, cursor: str | None
+    ) -> dict[str, Any]:
+        return await self._run(
+            lambda: self._sync.double_check_page(suspects, limit=limit, cursor=cursor)
+        )
 
     async def async_review_photos_page(
         self, *, limit: int, cursor: str | None, retention_cutoff: int
