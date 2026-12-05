@@ -61,8 +61,8 @@ _INSERT_EVENT = (
 )
 _INSERT_PHOTO = (
     "INSERT INTO samples(uid, event_uid, t, body, face, guess, guess_confidence, box_x1, box_y1, "
-    "box_x2, box_y2, score, review, review_src, frame_k) "
-    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+    "box_x2, box_y2, score, review, review_src, frame_k, scene) "
+    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
 )
 
 
@@ -120,11 +120,12 @@ def _photo(
     review: str | None = None,
     review_src: str | None = None,
     frame_k: int | None = None,
+    scene: str | None = None,
 ) -> str:
     x1, y1, x2, y2 = box or (None, None, None, None)
     db.execute(
         _INSERT_PHOTO,
-        (uid, event, t, body, face, guess, confidence, x1, y1, x2, y2, score, review, review_src, frame_k),
+        (uid, event, t, body, face, guess, confidence, x1, y1, x2, y2, score, review, review_src, frame_k, scene),
     )
     return uid
 
@@ -698,28 +699,39 @@ def test_photos_that_are_not_offered_do_not_set_the_tier(db):
 
 
 @pytest.mark.parametrize(
-    ("scene_k", "frame_k", "box", "in_scene"),
+    ("own_scene", "box", "in_scene"),
     [
-        (7, 7, BIG, True),
-        (7, 7, (0.00, 0.20, 0.50, 0.80), True),  # touching the frame edge is still a real box
-        (7, 7, (0.30, 0.20, 1.00, 0.80), True),
-        (7, 7, None, False),
-        (7, 7, (0.60, 0.20, 0.30, 0.80), False),  # not a rectangle
-        (7, 7, (0.50, 0.20, 0.50, 0.80), False),  # no width
-        (7, 7, (0.30, 0.20, 1.40, 0.80), False),  # outside the frame
-        (7, 7, (-0.10, 0.20, 0.50, 0.80), False),
-        (7, 7, (0.30, 0.20, float("inf"), 0.80), False),
-        (7, 7, (0.30, None, 0.70, 0.80), False),  # incomplete
-        (7, 3, BIG, False),  # a box from another frame of the visit
-        (7, None, BIG, False),
-        (None, None, BIG, False),  # no scene frame at all: None must not equal None
-        (None, 7, BIG, False),
+        ("own.jpg", BIG, True),
+        ("own.jpg", (0.00, 0.20, 0.50, 0.80), True),  # touching the frame edge is still a real box
+        ("own.jpg", (0.30, 0.20, 1.00, 0.80), True),
+        ("own.jpg", None, False),
+        ("own.jpg", (0.60, 0.20, 0.30, 0.80), False),  # not a rectangle
+        ("own.jpg", (0.50, 0.20, 0.50, 0.80), False),  # no width
+        ("own.jpg", (0.30, 0.20, 1.40, 0.80), False),  # outside the frame
+        ("own.jpg", (-0.10, 0.20, 0.50, 0.80), False),
+        ("own.jpg", (0.30, 0.20, float("inf"), 0.80), False),
+        ("own.jpg", (0.30, None, 0.70, 0.80), False),  # incomplete
+        (None, BIG, False),  # no frame of its own: only the visit's scene, another moment
     ],
 )
-def test_in_scene_marks_a_box_that_belongs_to_the_scene_frame(db, scene_k, frame_k, box, in_scene):
-    _visit(db, "v", NEW, 1, scene="scene.jpg", scene_k=scene_k, photo={"box": box, "frame_k": frame_k})
+def test_in_scene_marks_a_box_that_belongs_to_the_photos_own_frame(db, own_scene, box, in_scene):
+    _visit(db, "v", NEW, 1, scene="visit.jpg", photo={"box": box, "scene": own_scene})
     ((pick,),) = [visit.picks for visit in _page(db).visits]
     assert pick.in_scene is in_scene
+    assert pick.scene == own_scene
+
+
+def test_each_photo_carries_its_own_frame_never_the_visits(db):
+    """The visit keeps ONE scene; the photo on another frame must not be shown against it."""
+    _event(db, "v", NEW, scene="visit.jpg")
+    _photo(db, "v-1", "v", NEW + 1, box=BIG, scene="frame-a.jpg")
+    _photo(db, "v-2", "v", NEW + 2, box=BIG, scene="frame-b.jpg")
+    _photo(db, "v-3", "v", NEW + 3, box=BIG)  # an old photo: no frame of its own
+    (visit,) = _page(db).visits
+    assert visit.scene == "visit.jpg"
+    assert {pick.uid: (pick.scene, pick.in_scene) for pick in visit.picks} == {
+        "v-1": ("frame-a.jpg", True), "v-2": ("frame-b.jpg", True), "v-3": (None, False),
+    }
 
 
 # --- pages and the cursor -------------------------------------------------------------------
@@ -916,7 +928,7 @@ def test_a_page_of_a_big_queue_is_quick(db):
             box = (0.3, 0.2, 0.3 + 0.1 + rng.random() * 0.3, 0.2 + 0.1 + rng.random() * 0.4)
             photos.append(
                 (f"v{v}-{p}", f"v{v}", start + p, "b.jpg", "f.jpg" if p % 3 == 0 else None, guess,
-                 rng.random(), *box, rng.random(), None, None, p % 4)
+                 rng.random(), *box, rng.random(), None, None, p % 4, f"v{v}-scene-{p}.jpg")
             )
     db.executemany(_INSERT_EVENT, events)
     db.executemany(_INSERT_PHOTO, photos)

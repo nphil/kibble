@@ -278,12 +278,15 @@ def select_picks(
 
 @dataclass(frozen=True, slots=True)
 class PickedPhoto:
-    """One photo to ask about. `in_scene` is true when its detector box belongs to the visit's
-    scene frame, so the card can mark where in the scene image this cat is; false for any other
-    frame or when the stored box is not a real rectangle."""
+    """One photo to ask about. `scene` is this photo's OWN full frame (the feeder keeps one per
+    kept sample; a photo taken from the visit's scene frame owns the visit scene), or `None`
+    when none was kept -- the card then falls back to the visit's scene and says it is another
+    moment. `in_scene` is true when `scene` is set and the stored box is a real rectangle, so the
+    card can mark where in that frame this cat is."""
 
     uid: str
     in_scene: bool
+    scene: str | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -319,7 +322,6 @@ class _Row(NamedTuple):
     start: int
     kind: str
     scene: str | None
-    scene_k: int | None
     part_eats: int
     uid: str
     t: int
@@ -333,7 +335,7 @@ class _Row(NamedTuple):
     guess: str | None
     confidence: float | None
     review: str | None
-    frame_k: int | None
+    own_scene: str | None
 
 
 # Every photo of every candidate visit, answered or not, in one pass. A candidate is a closed,
@@ -343,7 +345,7 @@ class _Row(NamedTuple):
 # hidden parent is the visit; its photos live on the parent or on its parts (`family`).
 _QUEUE_SQL = """
 WITH visit AS (
-    SELECT e.uid, e.start, e.kind, e.scene, e.scene_k,
+    SELECT e.uid, e.start, e.kind, e.scene,
            EXISTS (SELECT 1 FROM events c WHERE c.parent_uid = e.uid AND c.kind = 'eat') AS part_eats
     FROM events e
     WHERE e.parent_uid IS NULL AND e.open = 0 AND e.start >= ? AND e.kind IN ('eat', 'visit')
@@ -355,9 +357,9 @@ WITH visit AS (
     UNION ALL
     SELECT c.uid, c.parent_uid FROM events c JOIN visit v ON c.parent_uid = v.uid
 )
-SELECT v.uid, v.start, v.kind, v.scene, v.scene_k, v.part_eats,
+SELECT v.uid, v.start, v.kind, v.scene, v.part_eats,
        s.uid, s.t, s.body, s.face, s.score, s.box_x1, s.box_y1, s.box_x2, s.box_y2,
-       s.guess, s.guess_confidence, s.review, s.frame_k
+       s.guess, s.guess_confidence, s.review, s.scene
 FROM family f
 JOIN visit v ON v.uid = f.visit_uid
 JOIN samples s ON s.event_uid = f.uid
@@ -388,7 +390,6 @@ class _Visit:
     era: int
     kind: str
     scene: str | None
-    scene_k: int | None
     answered: int = 0
     tier: int = _TIER_CONFIDENT
     eligible: list[_Row] = field(default_factory=list)
@@ -435,7 +436,6 @@ def _queue(conn: sqlite3.Connection, cutoff: int) -> list[_Visit]:
                 era=0 if legacy_before is not None and row.start >= legacy_before else 1,
                 kind="eat" if row.part_eats else row.kind,
                 scene=row.scene,
-                scene_k=row.scene_k,
             )
         if row.review is not None:
             visit.answered += 1
@@ -469,7 +469,7 @@ def _visit_picks(
     visit: _Visit, embeddings: Mapping[str, np.ndarray], gallery: Gallery | None
 ) -> VisitPicks:
     candidates: list[PhotoCandidate] = []
-    in_scene: dict[str, bool] = {}
+    rows = {row.uid: row for row in visit.eligible}
     for row in visit.eligible:
         box = _valid_box(row.x1, row.y1, row.x2, row.y2)
         candidates.append(
@@ -480,13 +480,18 @@ def _visit_picks(
                 embedding=embeddings.get(row.uid),
             )
         )
-        in_scene[row.uid] = (
-            box is not None and row.frame_k is not None and row.frame_k == visit.scene_k
-        )
     chosen = select_picks(candidates, gallery, visit.pick_count)
+    picks = tuple(
+        PickedPhoto(
+            uid=uid, scene=rows[uid].own_scene,
+            in_scene=rows[uid].own_scene is not None
+            and _valid_box(rows[uid].x1, rows[uid].y1, rows[uid].x2, rows[uid].y2) is not None,
+        )
+        for uid in chosen
+    )
     return VisitPicks(
         uid=visit.uid, start=visit.start, kind=visit.kind, scene=visit.scene,
-        picks=tuple(PickedPhoto(uid=uid, in_scene=in_scene[uid]) for uid in chosen),
+        picks=picks,
     )
 
 

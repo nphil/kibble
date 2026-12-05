@@ -48,7 +48,7 @@ if TYPE_CHECKING:
 
 _LOGGER = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 11
+SCHEMA_VERSION = 12
 
 MEDIA_CAP_BYTES = 2 * 1024 * 1024 * 1024  # 2 GiB guard, docs/36-ai-pipeline.md
 MEDIA_CAP_TARGET_RATIO = 0.9  # purge down to 90% of the cap, not to the line
@@ -520,7 +520,8 @@ class _SyncStore:
                 frame_k INTEGER,
                 is_primary INTEGER NOT NULL DEFAULT 1,
                 bowl INTEGER,
-                frame_boxes TEXT
+                frame_boxes TEXT,
+                scene TEXT
             );
             CREATE INDEX IF NOT EXISTS idx_samples_event ON samples(event_uid);
 
@@ -659,6 +660,9 @@ class _SyncStore:
             ("is_primary", "INTEGER NOT NULL DEFAULT 1"),
             ("bowl", "INTEGER"),
             ("frame_boxes", "TEXT"),
+            # Schema version 12: the sample's OWN full frame (`<date>/e<id>-scene-<k>.jpg`),
+            # shared by a photo and its companions from one frame. NULL = none kept.
+            ("scene", "TEXT"),
         ):
             if column not in sample_columns:
                 self.conn.execute(f"ALTER TABLE samples ADD COLUMN {column} {decl}")
@@ -736,6 +740,8 @@ class _SyncStore:
             old_version = 0
         if old_version < 10:
             self._migrate_v10()
+        if old_version < 12:
+            self._backfill_sample_scenes()
         if row is None:
             self.conn.execute(
                 "INSERT INTO meta(key, value) VALUES ('schema_version', ?)", (str(SCHEMA_VERSION),)
@@ -795,6 +801,23 @@ class _SyncStore:
             else:
                 self._unsplit_session(parent, lanes)
                 self.replan_session(parent_uid, {})
+        self.conn.commit()
+
+    def _backfill_sample_scenes(self) -> None:
+        """Schema 12: a photo taken from the very frame its visit's scene shows (`frame_k` equals
+        the visit's `scene_k`) already HAS its own frame -- the visit scene. Record that, so only
+        the photos older feeders never kept a frame for fall back to "another moment"."""
+        self.conn.execute(
+            """
+            UPDATE samples SET scene = (
+                SELECT v.scene FROM events e
+                JOIN events v ON v.uid = COALESCE(e.parent_uid, e.uid)
+                WHERE e.uid = samples.event_uid AND v.scene IS NOT NULL
+                  AND v.scene_k IS NOT NULL AND v.scene_k = samples.frame_k
+            )
+            WHERE scene IS NULL AND frame_k IS NOT NULL
+            """
+        )
         self.conn.commit()
 
     # --- media/training filesystem ----------------------------------------------------------
@@ -1137,7 +1160,7 @@ class _SyncStore:
         if self.conn.execute(event_sql, args).fetchone() is not None:
             return True
         if self.conn.execute(
-            "SELECT 1 FROM samples WHERE body=? OR face=?", (asset_id, asset_id)
+            "SELECT 1 FROM samples WHERE body=? OR face=? OR scene=?", (asset_id, asset_id, asset_id)
         ).fetchone() is not None:
             return True
         return self.conn.execute(
@@ -1196,6 +1219,18 @@ class _SyncStore:
         ).fetchall()
         return {r["uid"] for r in rows}
 
+    def samples_missing_scene(self, event_uid: str) -> set[str]:
+        """Uids of this event's samples that have no own frame stored yet."""
+        rows = self.conn.execute(
+            "SELECT uid FROM samples WHERE event_uid=? AND scene IS NULL", (event_uid,)
+        ).fetchall()
+        return {r["uid"] for r in rows}
+
+    def set_sample_scene(self, uid: str, scene: str) -> None:
+        """Record a sample's own frame once it is durably archived; never overwrites one."""
+        self.conn.execute("UPDATE samples SET scene=? WHERE uid=? AND scene IS NULL", (scene, uid))
+        self.conn.commit()
+
     def session_uid_for_sample(self, sample_uid: str) -> str | None:
         row = self.conn.execute(
             "SELECT COALESCE(events.parent_uid, events.uid) AS session_uid "
@@ -1220,6 +1255,7 @@ class _SyncStore:
         is_primary: bool = True,
         bowl: bool | None = None,
         frame_boxes: Sequence[Sequence[int | float | None]] | None = None,
+        scene: str | None = None,
     ) -> None:
         box_x1, box_y1, box_x2, box_y2 = box if box is not None else (None, None, None, None)
         frame_boxes_json = (
@@ -1229,15 +1265,16 @@ class _SyncStore:
             """
             INSERT OR IGNORE INTO samples(
                 uid, event_uid, t, body, face, face_emb, body_feat, face_feat, mode,
-                box_x1, box_y1, box_x2, box_y2, score, sid, frame_k, is_primary, bowl, frame_boxes
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                box_x1, box_y1, box_x2, box_y2, score, sid, frame_k, is_primary, bowl, frame_boxes,
+                scene
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 uid, event_uid, t, body, face,
                 identity.pack(features.face_emb), identity.pack(features.body_feat),
                 identity.pack(features.face_feat), features.mode,
                 box_x1, box_y1, box_x2, box_y2, score, sid, frame_k, int(is_primary),
-                None if bowl is None else int(bowl), frame_boxes_json,
+                None if bowl is None else int(bowl), frame_boxes_json, scene,
             ),
         )
         self.conn.commit()
@@ -2089,6 +2126,9 @@ class _SyncStore:
             "crop": crop,
             "peers": peers,
             "label": label,
+            # This photo's own full frame (`box`/`peers` are drawn on it); `None` for photos the
+            # feeder never kept a frame for -- those fall back to the visit's scene.
+            "scene": _asset(self.entry_id, r["scene"]),
         }
 
     # --- kibble/label ------------------------------------------------------------------------
@@ -3184,11 +3224,20 @@ class _SyncStore:
         for visit in page.visits:
             visit_dict = {
                 "uid": visit.uid, "start": visit.start, "kind": visit.kind,
-                "scene": _asset(self.entry_id, visit.scene),
             }
             for pick in visit.picks:
+                # `scene` is the frame to show for THIS photo: its own when the feeder kept one
+                # (`scene_exact`), else the visit's scene -- a different moment of the visit.
+                shown = pick.scene if pick.scene is not None else visit.scene
                 items.append(
-                    {"sample": self._sample_dict(pick.uid), "visit": visit_dict | {"in_scene": pick.in_scene}}
+                    {
+                        "sample": self._sample_dict(pick.uid),
+                        "visit": visit_dict | {
+                            "scene": _asset(self.entry_id, shown),
+                            "scene_exact": pick.scene is not None,
+                            "in_scene": pick.in_scene,
+                        },
+                    }
                 )
         return {
             "items": items, "remaining": page.remaining, "visits": page.total_visits,
@@ -3747,11 +3796,12 @@ class _SyncStore:
             for asset in (row["scene"], row["before"], row["after"]):
                 if asset:
                     self.delete_media(asset)
-        for r in self.conn.execute("SELECT body, face FROM samples WHERE event_uid=?", (uid,)).fetchall():
-            if r["body"]:
-                self.delete_media(r["body"])
-            if r["face"]:
-                self.delete_media(r["face"])
+        for r in self.conn.execute(
+            "SELECT body, face, scene FROM samples WHERE event_uid=?", (uid,)
+        ).fetchall():
+            for asset in (r["body"], r["face"], r["scene"]):
+                if asset:
+                    self.delete_media(asset)
         self.conn.execute(
             "DELETE FROM coral_embeddings WHERE row_kind='sample' AND row_uid IN "
             "(SELECT uid FROM samples WHERE event_uid=?)", (uid,)
@@ -3883,6 +3933,12 @@ class KibbleStore:
 
     async def async_existing_sample_uids(self, event_uid: str) -> set[str]:
         return await self._run(self._sync.existing_sample_uids, event_uid)
+
+    async def async_samples_missing_scene(self, event_uid: str) -> set[str]:
+        return await self._run(self._sync.samples_missing_scene, event_uid)
+
+    async def async_set_sample_scene(self, uid: str, scene: str) -> None:
+        await self._run(self._sync.set_sample_scene, uid, scene)
 
     async def async_session_uid_for_sample(self, sample_uid: str) -> str | None:
         return await self._run(self._sync.session_uid_for_sample, sample_uid)
