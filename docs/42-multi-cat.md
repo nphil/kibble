@@ -113,6 +113,15 @@ whole visit: who visited, who ate and the title are derived server-side from the
 - Only the photos the person answers train in a photo-driven visit; legacy visit-level answers
   (`kibble/label`, `kibble/session/label`) keep the old follow-photo training.
 
+- **Each photo is shown on its own full frame (0.29.8).** `librefeedd` keeps one frame per kept
+  sample and names it per sample in `/events`; HA archives it with the photo (`samples.scene`;
+  companions seen in the same frame share it). `kibble/review/photos` sends, per item,
+  `visit.scene` = the frame to show for THIS photo, `visit.scene_exact` and `visit.in_scene` (the
+  box is drawn on it); `sample.scene` carries the photo's own frame. A photo with none (taken
+  before 0.29.8, or the feeder's spool was short of room) falls back to the visit's scene with
+  `scene_exact: false`. Schema 12 backfills the photos that were taken on the visit scene's own
+  frame. About 28 KB per photo; the feeder drops a frame, never a crop, when space is short.
+
 Wire shapes and the learning status are in `docs/36-ai-pipeline.md`.
 
 ## Invariants

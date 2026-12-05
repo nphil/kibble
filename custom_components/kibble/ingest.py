@@ -470,8 +470,6 @@ class Ingestor:
             before=before,
             after=after,
         )
-        if superseded_scene is not None:
-            await self._store.async_invalidate_scene_asset(uid, superseded_scene)
         if self._clip_linker is not None and event.kind == "eat" and not event.open and event.end is not None:
             # A closing "eat" -- start (or leave running) the background clip-lookup arc for
             # this session (`docs/39-eating-clips.md`). `schedule_link` is its own dedup: a
@@ -481,6 +479,9 @@ class Ingestor:
 
         existing_samples = await self._store.async_existing_sample_uids(uid)
         new_samples = False
+        # A sample whose own frame the feeder names but that has none stored yet: stored before
+        # the feeder kept one per sample, or its first fetch failed. Retried on every pass.
+        wanted_scenes: dict[str, str] = {}
         for sample in event.samples:
             frame_boxes = []
             if sample.box is not None:
@@ -493,16 +494,26 @@ class Ingestor:
                 await self._ingest_sample(uid, s_uid, date, sample, frame_boxes)
                 existing_samples.add(s_uid)
                 new_samples = True
+            elif sample.scene:
+                wanted_scenes[s_uid] = sample.scene
             for other in sample.others:
                 if other.sid is None:
                     continue
                 other_uid = f"{uid}-s{sample.k}-o{other.sid}"
                 if other_uid in existing_samples:
+                    if other.scene:
+                        wanted_scenes[other_uid] = other.scene
                     continue
                 added = await self._ingest_other_sample(uid, other_uid, date, sample, other, frame_boxes)
                 if added:
                     existing_samples.add(other_uid)
                     new_samples = True
+        if wanted_scenes:
+            await self._fill_missing_sample_scenes(uid, date, wanted_scenes)
+        # Only now that every sample has had its chance to claim it: a superseded visit scene is
+        # often a sample's own frame, and `invalidate_scene_asset` keeps what a sample references.
+        if superseded_scene is not None:
+            await self._store.async_invalidate_scene_asset(uid, superseded_scene)
 
         if new_samples:
             await self._engine.async_classify_event(uid)
@@ -524,6 +535,7 @@ class Ingestor:
         sample: Sample,
         frame_boxes: Sequence[Sequence[int | float | None]],
     ) -> None:
+        scene_id, _scene_bytes = await self._fetch_event_asset(sample.scene, date, keep_bytes=False)
         body_id, body_bytes = await self._fetch_event_asset(sample.body, date)
         face_name = sample.face.jpeg if sample.face else None
         emb_name = sample.face.emb if sample.face else None
@@ -536,6 +548,7 @@ class Ingestor:
             uid=s_uid, event_uid=event_uid_, t=sample.t, body=body_id, face=face_id,
             features=features, box=sample.box, score=sample.score, sid=sample.sid,
             frame_k=sample.k, is_primary=True, bowl=sample.bowl, frame_boxes=frame_boxes,
+            scene=scene_id,
         )
 
     async def _ingest_other_sample(
@@ -547,6 +560,7 @@ class Ingestor:
         other: OtherSubjectSample,
         frame_boxes: Sequence[Sequence[int | float | None]],
     ) -> bool:
+        scene_id, _scene_bytes = await self._fetch_event_asset(other.scene, date, keep_bytes=False)
         body_id, body_bytes = await self._fetch_event_asset(other.body, date)
         face_name = other.face.jpeg if other.face else None
         emb_name = other.face.emb if other.face else None
@@ -561,18 +575,31 @@ class Ingestor:
             uid=s_uid, event_uid=event_uid_, t=sample.t, body=body_id, face=face_id,
             features=features, box=other.box, score=other.score, sid=other.sid,
             frame_k=sample.k, is_primary=False, bowl=other.bowl, frame_boxes=frame_boxes,
+            scene=scene_id,
         )
         return True
 
-    async def _fetch_event_asset(self, name: str | None, date: str) -> tuple[str | None, bytes | None]:
+    async def _fill_missing_sample_scenes(self, event_uid_: str, date: str, wanted: dict[str, str]) -> None:
+        """Store the own frame of every sample in `wanted` (uid -> frame name) that has none yet."""
+        missing = await self._store.async_samples_missing_scene(event_uid_)
+        for s_uid, name in wanted.items():
+            if s_uid in missing:
+                scene_id, _data = await self._fetch_event_asset(name, date, keep_bytes=False)
+                if scene_id is not None:
+                    await self._store.async_set_sample_scene(s_uid, scene_id)
+
+    async def _fetch_event_asset(
+        self, name: str | None, date: str, *, keep_bytes: bool = True
+    ) -> tuple[str | None, bytes | None]:
         """One evidence asset from the feeder's `/events/<name>` spool: fetched (or, if already
         durable locally, read back) and acknowledged. Returns `(None, None)` for a null name or
         a failed fetch -- never raises, so one missing/evicted asset never aborts the sample or
-        event it belongs to."""
+        event it belongs to. `keep_bytes=False` skips reading an already-local file back when the
+        caller only needs the asset id (a scene frame)."""
         if not name:
             return None, None
         if await self._store.async_media_exists(date, name):
-            data = await self._read_local(date, name)
+            data = await self._read_local(date, name) if keep_bytes else None
         else:
             try:
                 data = await self._client.asset_bytes(name)

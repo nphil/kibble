@@ -71,11 +71,13 @@ def _seed_visit(
     kind: str = "visit",
     sids: list[int] | None = None,
     box: tuple[float, float, float, float] | None = None,
+    scenes: dict[int, str] | None = None,
     **event_overrides: Any,
 ) -> list[str]:
     """A closed visit with `photos` photos `{uid}-s0`, `{uid}-s1`, ... one second apart, each with
     a real crop file (a label copies it into the training gallery). An eat visit has an
-    `eat_start`. `sids` gives each photo its feeder subject."""
+    `eat_start`. `sids` gives each photo its feeder subject; `scenes` maps a photo index to the
+    own full frame it keeps."""
     event_overrides.setdefault("eat_start", start + 4 if kind == "eat" else None)
     _insert_event(store, uid, start, kind=kind, **event_overrides)
     sample_uids = []
@@ -84,6 +86,8 @@ def _seed_visit(
         asset = f"{sample_uid}.jpg"
         (store.media_root / asset).write_bytes(b"crop " + sample_uid.encode())
         extra: dict[str, Any] = {"frame_k": start + index}
+        if scenes is not None and index in scenes:
+            extra["scene"] = scenes[index]
         if sids is not None:
             extra["sid"] = sids[index]
         store.insert_sample(
@@ -1225,7 +1229,10 @@ def test_a_store_with_no_photos_has_an_empty_queue(store: _SyncStore) -> None:
 
 def test_a_page_carries_each_photo_its_visit_and_the_queues_totals(store: _SyncStore) -> None:
     box = (0.0, 0.2, 0.3, 0.8)  # a box on the left edge: its legacy-era crop is trusted, so it is queued
-    _seed_visit(store, "e1", 1000, kind="eat", box=box, scene="scene.jpg", scene_k=1000)
+    _seed_visit(
+        store, "e1", 1000, kind="eat", box=box, scene="scene.jpg", scene_k=1000,
+        scenes={0: "scene.jpg", 1: "own-1.jpg"},
+    )
 
     page = _page(store, limit=24)
 
@@ -1236,17 +1243,25 @@ def test_a_page_carries_each_photo_its_visit_and_the_queues_totals(store: _SyncS
         assert set(item) == {"sample", "visit"}
         assert set(item["sample"]) == {
             "uid", "cat", "t", "body", "face", "guess", "guess_confidence", "review", "sid", "box",
-            "crop", "peers", "label",
+            "crop", "peers", "label", "scene",
         }
-        assert set(item["visit"]) == {"uid", "start", "kind", "scene", "in_scene"}
+        assert set(item["visit"]) == {"uid", "start", "kind", "scene", "scene_exact", "in_scene"}
         assert (item["visit"]["uid"], item["visit"]["start"], item["visit"]["kind"]) == ("e1", 1000, "eat")
-        assert item["visit"]["scene"]["id"] == "scene.jpg"
         assert item["sample"]["box"] == box
         assert item["sample"]["review"] is None and item["sample"]["label"] is None
-    # only the first photo was taken on the very frame the scene picture shows
-    assert {item["sample"]["uid"]: item["visit"]["in_scene"] for item in page["items"]} == {
-        "e1-s0": True, "e1-s1": False, "e1-s2": False,
+    by_uid = {item["sample"]["uid"]: item for item in page["items"]}
+    # each photo is shown on ITS frame; the one with none kept falls back to the visit's scene
+    assert {uid: item["visit"]["scene"]["id"] for uid, item in by_uid.items()} == {
+        "e1-s0": "scene.jpg", "e1-s1": "own-1.jpg", "e1-s2": "scene.jpg",
     }
+    assert {uid: item["visit"]["scene_exact"] for uid, item in by_uid.items()} == {
+        "e1-s0": True, "e1-s1": True, "e1-s2": False,
+    }
+    assert {uid: item["visit"]["in_scene"] for uid, item in by_uid.items()} == {
+        "e1-s0": True, "e1-s1": True, "e1-s2": False,
+    }
+    assert by_uid["e1-s1"]["sample"]["scene"]["id"] == "own-1.jpg"
+    assert by_uid["e1-s2"]["sample"]["scene"] is None
 
 
 def test_the_newest_visit_comes_first_and_a_page_never_cuts_a_visit_in_two(store: _SyncStore) -> None:

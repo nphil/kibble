@@ -29,7 +29,7 @@ import numpy as np
 import pytest
 
 from kibble import coral_identity, identity
-from kibble.api import DetectionEvent, Sample
+from kibble.api import DetectionEvent, KibbleError, OtherSubjectSample, Sample
 from kibble.ingest import RECLASSIFY_MAX_CONSECUTIVE_FAILURES, IdentityEngine, Ingestor, event_uid
 from kibble.store import _SyncStore, _utc_date, resolve_asset_path
 
@@ -202,6 +202,12 @@ class _RealAsyncStore:
 
     async def async_insert_sample(self, **kwargs) -> None:
         self._sync.insert_sample(**kwargs)
+
+    async def async_samples_missing_scene(self, event_uid: str):
+        return self._sync.samples_missing_scene(event_uid)
+
+    async def async_set_sample_scene(self, uid: str, scene: str) -> None:
+        self._sync.set_sample_scene(uid, scene)
 
 
 # --- human review always wins -------------------------------------------------------------------
@@ -1236,3 +1242,132 @@ async def test_ingesting_one_event_returns_nothing(tmp_path: Path) -> None:
 
     assert await ingestor._ingest_event(_eat_event_with_one_photo()) is None
     assert "auto_learn" in engine.calls  # auto-learn did report adding photos: still nothing returned
+
+
+# --- every kept sample owns its own full frame --------------------------------------------------
+
+_TS = 1790000000
+
+
+def _scene_event(*, seq: int = 1, scene: str | None, samples: tuple[Sample, ...], open_: bool = True) -> DetectionEvent:
+    return DetectionEvent(
+        event_id=1, seq=seq, ts=_TS, end=None if open_ else _TS + 60, open=open_, kind="visit",
+        eat_start=None, scene=scene, scene_k=None, samples=samples, image=None, image_before=None,
+        image_after=None,
+    )
+
+
+def _own_frames(sync: _SyncStore) -> dict[str, str | None]:
+    return {r["uid"]: r["scene"] for r in sync.conn.execute("SELECT uid, scene FROM samples")}
+
+
+async def test_each_sample_stores_and_acknowledges_its_own_frame_and_the_visit_scene_is_fetched_once(
+    tmp_path: Path,
+) -> None:
+    sync = _SyncStore(tmp_path, "entry1")
+    calls: list[str] = []
+    ingestor = _wired_ingestor(sync, _RecordingClient(calls))
+    date = _utc_date(_TS)
+    event = _scene_event(
+        scene="e1-scene-2.jpg",  # the visit's scene is photo 2's frame
+        samples=(
+            Sample(k=1, t=_TS + 1, box=(0.1, 0.1, 0.5, 0.5), score=0.9, body="e1-s1-body.jpg", face=None, scene="e1-scene-1.jpg"),
+            Sample(
+                k=2, t=_TS + 2, box=(0.2, 0.2, 0.6, 0.6), score=0.9, body="e1-s2-body.jpg", face=None,
+                scene="e1-scene-2.jpg",
+                others=(
+                    OtherSubjectSample(
+                        sid=2, box=(0.6, 0.1, 0.9, 0.5), score=0.8, bowl=False, body="e1-s2-o2-body.jpg",
+                        face=None, scene="e1-scene-2.jpg",
+                    ),
+                ),
+            ),
+        ),
+    )
+
+    await ingestor._ingest_event(event)
+
+    uid = event_uid("entry1", event)
+    assert _own_frames(sync) == {
+        f"{uid}-s1": f"{date}/e1-scene-1.jpg",
+        f"{uid}-s2": f"{date}/e1-scene-2.jpg",
+        f"{uid}-s2-o2": f"{date}/e1-scene-2.jpg",  # a companion shares the frame it was seen in
+    }
+    for name in ("e1-scene-1.jpg", "e1-scene-2.jpg"):
+        assert resolve_asset_path(sync.root, f"{date}/{name}").exists()
+        assert f"ack:{name}" in calls
+    assert calls.count("fetch:e1-scene-2.jpg") == 1, "the shared frame is read back locally, not re-fetched"
+
+
+async def test_a_sample_from_a_feeder_that_keeps_no_frames_stores_none_and_fetches_nothing(tmp_path: Path) -> None:
+    sync = _SyncStore(tmp_path, "entry1")
+    calls: list[str] = []
+    ingestor = _wired_ingestor(sync, _RecordingClient(calls))
+    event = _scene_event(
+        scene=None,
+        samples=(Sample(k=1, t=_TS, box=None, score=0.9, body="e1-s1-body.jpg", face=None),),
+    )
+
+    await ingestor._ingest_event(event)
+
+    assert list(_own_frames(sync).values()) == [None]
+    assert calls == ["fetch:e1-s1-body.jpg", "ack:e1-s1-body.jpg"]
+
+
+async def test_a_frame_the_visit_scene_replaced_survives_when_a_photo_taken_in_the_same_poll_owns_it(
+    tmp_path: Path,
+) -> None:
+    """Poll 1 sees only the first scene; poll 2 brings the better scene AND the first photo.
+    The first scene is that photo's frame, so replacing the visit scene must not delete it."""
+    sync = _SyncStore(tmp_path, "entry1")
+    ingestor = _wired_ingestor(sync, _RecordingClient([]))
+    date = _utc_date(_TS)
+    await ingestor._ingest_event(_scene_event(scene="e1-scene-1.jpg", samples=()))
+
+    await ingestor._ingest_event(
+        _scene_event(
+            seq=2, scene="e1-scene-2.jpg",
+            samples=(
+                Sample(k=1, t=_TS + 1, box=None, score=0.5, body="e1-s1-body.jpg", face=None, scene="e1-scene-1.jpg"),
+                Sample(k=2, t=_TS + 2, box=None, score=0.9, body="e1-s2-body.jpg", face=None, scene="e1-scene-2.jpg"),
+            ),
+        )
+    )
+
+    uid = event_uid("entry1", _scene_event(scene=None, samples=()))
+    assert _own_frames(sync)[f"{uid}-s1"] == f"{date}/e1-scene-1.jpg"
+    assert resolve_asset_path(sync.root, f"{date}/e1-scene-1.jpg").exists()
+    assert sync.conn.execute("SELECT scene FROM events WHERE uid=?", (uid,)).fetchone()["scene"].endswith("e1-scene-2.jpg")
+
+
+class _FlakySceneClient(_RecordingClient):
+    """Refuses the first fetch of a scene frame, as a dropped Wi-Fi moment would."""
+
+    def __init__(self, calls: list[str]) -> None:
+        super().__init__(calls)
+        self.refuse_scenes = True
+
+    async def asset_bytes(self, name: str) -> bytes:
+        if self.refuse_scenes and "-scene-" in name:
+            self._calls.append(f"refused:{name}")
+            raise KibbleError("wifi dropped")
+        return await super().asset_bytes(name)
+
+
+async def test_a_photo_whose_frame_could_not_be_fetched_gets_it_on_a_later_poll(tmp_path: Path) -> None:
+    sync = _SyncStore(tmp_path, "entry1")
+    client = _FlakySceneClient([])
+    ingestor = _wired_ingestor(sync, client)
+    date = _utc_date(_TS)
+    sample = Sample(k=1, t=_TS, box=None, score=0.9, body="e1-s1-body.jpg", face=None, scene="e1-scene-1.jpg")
+    event = _scene_event(scene=None, samples=(sample,))
+    uid = event_uid("entry1", event)
+
+    await ingestor._ingest_event(event)
+    assert _own_frames(sync) == {f"{uid}-s1": None}, "the crop is stored even though the frame failed"
+
+    client.refuse_scenes = False
+    await ingestor._ingest_event(event)  # the feeder still lists the frame; the crop is already stored
+
+    assert _own_frames(sync) == {f"{uid}-s1": f"{date}/e1-scene-1.jpg"}
+    assert resolve_asset_path(sync.root, f"{date}/e1-scene-1.jpg").exists()

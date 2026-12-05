@@ -460,6 +460,7 @@ class OtherSubjectSample:
     bowl: bool | None
     body: str | None
     face: Face | None
+    scene: str | None = None
 
     @classmethod
     def from_json(cls, data: dict[str, Any]) -> OtherSubjectSample:
@@ -472,6 +473,7 @@ class OtherSubjectSample:
             bowl=bool(data["bowl"]) if "bowl" in data else None,
             body=data.get("body"),
             face=Face.from_json(data["face"]) if isinstance(data.get("face"), dict) else None,
+            scene=data.get("scene"),
         )
 @dataclass(frozen=True, slots=True)
 class Sample:
@@ -486,6 +488,7 @@ class Sample:
     sid: int | None = None
     bowl: bool | None = None
     others: tuple[OtherSubjectSample, ...] = ()
+    scene: str | None = None  # this sample's own full frame (`<id>-scene-<k>.jpg`), when kept
 
     @classmethod
     def from_json(cls, data: dict[str, Any]) -> Sample:
@@ -508,6 +511,7 @@ class Sample:
                 if isinstance(others, list)
                 else ()
             ),
+            scene=data.get("scene"),
         )
 
 @dataclass(frozen=True, slots=True)

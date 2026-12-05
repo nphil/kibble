@@ -123,6 +123,94 @@ def test_retention_purge_keeps_training_rows_and_files_while_deleting_aged_event
     assert training_path.exists()
 
 
+def test_retention_purge_removes_every_photos_own_frame_and_the_visit_scene_once(tmp_path: Path) -> None:
+    store = _SyncStore(tmp_path, "entry1")
+    old_ts = int(time.time()) - 30 * 86400
+    date = _utc_date(old_ts)
+    shared = store.write_media(date, "e1-scene-2.jpg", b"winner")  # the visit scene IS photo 2's frame
+    frame_one = store.write_media(date, "e1-scene-1.jpg", b"first")
+    _insert_event(store, "e1", old_ts, scene=shared)
+    store.insert_sample(
+        uid="e1-s1", event_uid="e1", t=old_ts, body=None, face=None, features=_features(), box=None,
+        score=0.9, scene=frame_one,
+    )
+    store.insert_sample(
+        uid="e1-s2", event_uid="e1", t=old_ts + 1, body=None, face=None, features=_features(), box=None,
+        score=0.9, scene=shared,
+    )
+
+    store.purge(retention_days=14)
+
+    assert not (store.media_root / frame_one).exists()
+    assert not (store.media_root / shared).exists()
+
+
+def test_a_superseded_visit_scene_is_kept_while_a_photo_still_owns_it(tmp_path: Path) -> None:
+    store = _SyncStore(tmp_path, "entry1")
+    date = _utc_date(1000)
+    old = store.write_media(date, "e1-scene-1.jpg", b"first")
+    unowned = store.write_media(date, "e1-scene-0.jpg", b"nobody's frame")
+    new = store.write_media(date, "e1-scene-2.jpg", b"second")
+    _insert_event(store, "e1", 1000, scene=new)
+    store.insert_sample(
+        uid="e1-s1", event_uid="e1", t=1000, body=None, face=None, features=_features(), box=None,
+        score=0.9, scene=old,
+    )
+
+    store.invalidate_scene_asset("e1", old)
+    store.invalidate_scene_asset("e1", unowned)
+
+    assert (store.media_root / old).exists(), "photo 1 still shows this frame"
+    assert not (store.media_root / unowned).exists()
+
+
+def test_set_sample_scene_fills_a_missing_frame_and_never_replaces_one(tmp_path: Path) -> None:
+    store = _SyncStore(tmp_path, "entry1")
+    _insert_event(store, "e1", 1000)
+    _insert_sample(store, "e1-s1", "e1", 1000)
+    assert store.samples_missing_scene("e1") == {"e1-s1"}
+
+    store.set_sample_scene("e1-s1", "d/first.jpg")
+    store.set_sample_scene("e1-s1", "d/second.jpg")
+
+    assert store.conn.execute("SELECT scene FROM samples WHERE uid='e1-s1'").fetchone()["scene"] == "d/first.jpg"
+    assert store.samples_missing_scene("e1") == set()
+
+
+def _downgrade_to_v11(store: _SyncStore) -> None:
+    """What a database written by 0.29.7 looks like: no `samples.scene`, schema version 11."""
+    store.conn.execute("ALTER TABLE samples DROP COLUMN scene")
+    store.conn.execute("UPDATE meta SET value='11' WHERE key='schema_version'")
+    store.conn.commit()
+    store.close()
+
+
+def test_migrating_a_v11_database_gives_scene_frame_photos_their_frame_and_leaves_the_rest_on_fallback(
+    tmp_path: Path,
+) -> None:
+    store = _SyncStore(tmp_path, "entry1")
+    _insert_event(store, "e1", 1000, scene="d/e1-scene-7.jpg", scene_k=7)
+    _insert_event(store, "e2", 2000)  # no scene at all
+    for uid, event, k in (("e1-s7", "e1", 7), ("e1-s3", "e1", 3), ("e2-s7", "e2", 7)):
+        store.insert_sample(
+            uid=uid, event_uid=event, t=1000, body="b.jpg", face=None, features=_features(),
+            box=None, score=0.9, frame_k=k,
+        )
+    _downgrade_to_v11(store)
+
+    store = _SyncStore(tmp_path, "entry1")
+
+    scenes = {r["uid"]: r["scene"] for r in store.conn.execute("SELECT uid, scene FROM samples")}
+    assert scenes == {"e1-s7": "d/e1-scene-7.jpg", "e1-s3": None, "e2-s7": None}
+    assert store.conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()["value"] == str(
+        SCHEMA_VERSION
+    )
+    # a second open must not rewrite anything (and must still open)
+    store.close()
+    again = _SyncStore(tmp_path, "entry1")
+    assert {r["uid"]: r["scene"] for r in again.conn.execute("SELECT uid, scene FROM samples")} == scenes
+
+
 # --- cursor pagination -------------------------------------------------------------------------
 
 
@@ -461,6 +549,22 @@ def test_legacy_all_zero_box_is_treated_as_unknown_not_as_a_tiny_box():
 
     parsed = Sample.from_json({"k": 1, "t": 1, "box": [0, 0, 0, 0], "score": 0.0, "body": None, "face": None})
     assert parsed.box is None
+
+
+def test_a_sample_reads_its_own_frame_name_and_an_older_feeders_row_without_one_still_parses():
+    from kibble.api import Sample
+
+    row = {
+        "k": 4, "t": 1, "box": [0.1, 0.1, 0.5, 0.5], "score": 0.9, "body": "b.jpg", "face": None,
+        "scene": "e1-scene-4.jpg", "future_field": 1,
+        "others": [{"sid": 2, "box": [0.5, 0.1, 0.9, 0.5], "score": 0.8, "body": "o.jpg", "scene": "e1-scene-4.jpg"}],
+    }
+    parsed = Sample.from_json(row)
+    assert parsed.scene == "e1-scene-4.jpg" and parsed.others[0].scene == "e1-scene-4.jpg"
+    old = {key: value for key, value in row.items() if key != "scene"}
+    old["others"] = [{key: value for key, value in row["others"][0].items() if key != "scene"}]
+    parsed_old = Sample.from_json(old)
+    assert parsed_old.scene is None and parsed_old.others[0].scene is None
 
 
 def test_an_open_visit_that_becomes_a_meal_is_stored_as_a_meal(tmp_path: Path) -> None:
