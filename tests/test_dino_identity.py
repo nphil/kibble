@@ -172,6 +172,10 @@ def test_a_wrong_label_is_found_as_a_suspect_and_left_out_of_the_fit() -> None:
     assert worst["label"] == "Pancake" and worst["model_says"] == "Kitty"
     assert worst["own_probability"] < di.SUSPECT_PROBABILITY and worst["excluded"] is True
     assert model.excluded == 1
+    # the answer cut-off is tuned without the doubted label, so one wrong label cannot raise it
+    day = model.holdout["photos"]["day"]
+    assert day["without_doubted_labels"]["n"] == day["all"]["n"] - 1
+    assert day["without_doubted_labels"]["precision"] >= day["all"]["precision"]
     assert all("row" not in s for s in model.suspects)
 
 
