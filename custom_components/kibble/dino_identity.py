@@ -22,7 +22,8 @@ The recipe is the report's, numpy only (Home Assistant ships no scikit-learn):
 - wrong labels are expected (the report found 2-4% of visits): the strong regularisation
   absorbs most of it, and any photo whose OWN label gets an out-of-fold probability < 0.30 is a
   *suspect*: left out of the final fit (at most 10% of a class, lowest first) and kept in
-  `DinoModel.suspects`, worst first, for a "double-check these" list.
+  `DinoModel.suspects`, worst first, for the "double-check these" list (`double_check.py`); a label a
+  person has confirmed a second time is never a suspect again.
 
 `not_a_cat` is an ordinary class, exactly as in the other recognizers.
 
@@ -253,6 +254,9 @@ class TrainingEmbedding:
     group: str
     mode: str | None
     emb: np.ndarray
+    # A person has confirmed this label a second time (the "double-check" screen): it is never
+    # doubted again, never left out of the fit and counts as clean for the gate calibration.
+    checked: bool = False
 
 
 def _assign_folds(groups: Sequence[str], labels: Sequence[str]) -> dict[str, int]:
@@ -400,8 +404,10 @@ class DinoModel:
         }
 
     def _find_suspects(self, rows: list[TrainingEmbedding], y: np.ndarray, oof: np.ndarray, has: np.ndarray) -> None:
-        """Photos whose own label the other visits' model finds very unlikely, worst first."""
-        own = np.where(has, oof[np.arange(len(rows)), y], 1.0) if len(rows) else np.zeros(0)
+        """Photos whose own label the other visits' model finds very unlikely, worst first. A label a
+        person confirmed twice is never one of them."""
+        checked = np.array([t.checked for t in rows], dtype=bool)
+        own = np.where(has & ~checked, oof[np.arange(len(rows)), y], 1.0) if len(rows) else np.zeros(0)
         order = np.argsort(own)
         per_class = np.bincount(y, minlength=len(self.classes)) if len(rows) else np.zeros(0, dtype=int)
         left_out = np.zeros(len(self.classes), dtype=int)
@@ -417,7 +423,7 @@ class DinoModel:
             guess = self.classes[int(others[0])]
             suspects.append({
                 "row": int(i), "uid": rows[i].uid, "group": rows[i].group, "label": rows[i].label,
-                "model_says": guess, "own_probability": round(float(own[i]), 3), "excluded": bool(exclude),
+                "model_says": guess, "model_probability": round(float(oof[i, others[0]]), 3), "own_probability": round(float(own[i]), 3), "excluded": bool(exclude),
             })
         self.suspects = suspects
 

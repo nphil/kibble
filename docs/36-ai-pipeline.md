@@ -218,7 +218,13 @@ when forced to answer (the Coral centroids: 76%; infrared 97% vs 64%).
   the first 1,500 photos, in the background; each crop is embedded once, `coral_embeddings`).
 - **Wrong labels.** A photo whose own label gets an out-of-fold probability below 0.30 is a
   *suspect*: left out of the final fit (at most 10% of a class) and listed in `suspects` (the
-  "double-check these" source). Held-out numbers per cat and lighting are in
+  "double-check these" source). `kibble/review/doubts {entry_id, cursor?, limit?}` serves the
+  suspects a person labelled (`training.source = 'label'`) as review-queue items plus
+  `doubt {label, model_says, model_probability}`, most doubtful first, read from the last
+  relearn's ranking (never a relearn on the request). Answering with `kibble/sample/label
+  {checked: true}` (re-answer, or the same label to keep it; `checked: false` is undo) sets
+  `samples.checked` (schema 14): the photo leaves the list for good, is never a suspect again and
+  counts as clean for the gate calibration. Held-out numbers per cat and lighting are in
   `last.recognizer.dino.holdout`; the cat cards' "accuracy" is the same figure through the photo gate.
 - **Agreement.** Every recheck of an unreviewed visit also runs Coral and stores, per visit
   (`recognizer_agreement`, schema 13, overwritten each time), how many photos both named the same

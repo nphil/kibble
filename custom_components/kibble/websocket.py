@@ -15,7 +15,8 @@ durably and answers at once; none of them relearns anything on the request. The 
 that the training gallery changed and `learning.py`'s job (debounced, single flight) rebuilds the
 models and rechecks the unreviewed visits in the background; `kibble/learning` and
 `kibble/learning/subscribe` report where that stands. `kibble/review/photos` serves the
-one-photo review queue and `kibble/sample/label` saves one photo's answer (the visit's identity
+one-photo review queue, `kibble/review/doubts` the "double-check these" list of labels the
+recognizer doubts (same item shape), and `kibble/sample/label` saves one photo's answer (the visit's identity
 is derived from the photos' answers); `kibble/label` and `kibble/session/label` are the older
 whole-visit commands, kept as idempotent writes. Each ends by asking the coordinator for a fresh
 identity snapshot (`KibbleCoordinator.async_schedule_identity_refresh`) so entities and
@@ -395,6 +396,7 @@ async def ws_session_ate(
         vol.Required("entry_id"): str,
         vol.Required("sample_uid"): str,
         vol.Required("label"): str,
+        vol.Optional("checked"): bool,
     }
 )
 @websocket_api.async_response
@@ -405,7 +407,9 @@ async def ws_sample_label(
     exactly two enrolled), `not_a_cat`, `skip` ("Don't use") or `follow` (undo) -- and answers
     `{"sample", "visit": {uid, kind, cats: [{cat, ate}], needs_ate}}`: the photo as it now stands
     and what the visit's identity became because of it. Idempotent: the same answer twice is a
-    success that changes nothing. The model relearns later, in the learning job."""
+    success that changes nothing. The model relearns later, in the learning job. `checked` is the
+    "double-check these" screen's mark: `true` = a person confirmed this photo's label a second
+    time (re-answered or kept), `false` = take that back, absent = leave it as it is."""
     coordinator = _resolve_coordinator(hass, connection, msg)
     if coordinator is None:
         return
@@ -415,7 +419,9 @@ async def ws_sample_label(
         return
     try:
         scores = await coordinator.engine.async_subject_scores(session_uid)
-        result = await coordinator.store.async_label_sample(msg["sample_uid"], msg["label"], scores)
+        result = await coordinator.store.async_label_sample(
+            msg["sample_uid"], msg["label"], scores, msg.get("checked")
+        )
     except ValueError as err:
         connection.send_error(msg["id"], ERR_AGENT_REJECTED, str(err))
         return
@@ -454,6 +460,39 @@ async def ws_review_photos(
     try:
         page = await coordinator.store.async_review_photos_page(
             limit=msg["limit"], cursor=msg.get("cursor"), retention_cutoff=coordinator.retention_cutoff()
+        )
+    except ValueError as err:
+        connection.send_error(msg["id"], ERR_AGENT_REJECTED, str(err))
+        return
+    connection.send_result(msg["id"], page)
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "kibble/review/doubts",
+        vol.Required("entry_id"): str,
+        vol.Optional("cursor"): str,
+        vol.Optional("limit", default=24): vol.All(
+            vol.Coerce(int), vol.Range(min=1, max=MAX_REVIEW_ITEMS)
+        ),
+    }
+)
+@websocket_api.async_response
+async def ws_review_doubts(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """One page of the "double-check these" list, in `kibble/review/photos`' item shape: photos a
+    person labelled that the recognizer confidently disagrees with, most doubtful first. Each item
+    also has `doubt: {label, model_says, model_probability}`. `remaining` is the whole list's
+    length (what an entry button shows). Reads the ranking the last relearn produced and never
+    starts one; an item leaves the list once it is re-answered or confirmed (`kibble/sample/label`
+    with `checked: true`). A cursor this command did not issue is `agent_rejected`."""
+    coordinator = _resolve_coordinator(hass, connection, msg)
+    if coordinator is None:
+        return
+    try:
+        page = await coordinator.store.async_double_check_page(
+            coordinator.engine.dino_suspects, limit=msg["limit"], cursor=msg.get("cursor")
         )
     except ValueError as err:
         connection.send_error(msg["id"], ERR_AGENT_REJECTED, str(err))
@@ -910,6 +949,7 @@ def async_setup_websocket_api(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_session_ate)
     websocket_api.async_register_command(hass, ws_sample_label)
     websocket_api.async_register_command(hass, ws_review_photos)
+    websocket_api.async_register_command(hass, ws_review_doubts)
     websocket_api.async_register_command(hass, ws_learning)
     websocket_api.async_register_command(hass, ws_learning_subscribe)
     websocket_api.async_register_command(hass, ws_cats)

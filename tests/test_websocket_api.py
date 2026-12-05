@@ -55,6 +55,7 @@ from kibble.websocket import (
     ws_session_label,
     ws_session_subject,
     ws_sample_label,
+    ws_review_doubts,
     ws_review_photos,
     ws_timeline,
     ws_timeline_subscribe,
@@ -706,7 +707,7 @@ async def test_ws_sample_label_sends_the_saved_sample_and_visit_and_schedules_th
 
     store.async_session_uid_for_sample.assert_awaited_once_with("e1-s1")
     engine.async_subject_scores.assert_awaited_once_with("e1")
-    store.async_label_sample.assert_awaited_once_with("e1-s1", "Kitty", scores)
+    store.async_label_sample.assert_awaited_once_with("e1-s1", "Kitty", scores, None)
     connection.send_result.assert_called_once_with(40, {"sample": sample, "visit": visit})
     coordinator.async_schedule_identity_refresh.assert_called_once_with()
     engine.async_rebuild.assert_not_called()
@@ -850,6 +851,50 @@ def test_ws_review_photos_schema_accepts_the_limit_bounds(limit: int) -> None:
         {"id": 1, "type": "kibble/review/photos", "entry_id": "e1", "limit": limit}
     )
     assert validated["limit"] == limit
+
+
+# --- kibble/review/doubts ----------------------------------------------------------------------
+
+
+async def test_ws_review_doubts_pages_the_last_relearns_suspects() -> None:
+    suspects = [{"uid": "e1-s1-train"}]
+    page = {"items": [], "remaining": 0, "visits": 0, "cursor": None, "has_more": False}
+    store = AsyncMock(async_double_check_page=AsyncMock(return_value=page))
+    engine = Mock(dino_suspects=suspects)
+    coordinator = _fake_coordinator(store=store, engine=engine)
+    hass = _fake_hass(_fake_entry(coordinator))
+    connection = _fake_connection()
+
+    await ws_review_doubts.__wrapped__(hass, connection, {"id": 21, "entry_id": "e1", "limit": 1, "cursor": "c"})
+
+    store.async_double_check_page.assert_awaited_once_with(suspects, limit=1, cursor="c")
+    connection.send_result.assert_called_once_with(21, page)
+    engine.async_rebuild.assert_not_called()
+
+
+async def test_ws_review_doubts_maps_a_malformed_cursor_to_agent_rejected() -> None:
+    store = AsyncMock(async_double_check_page=AsyncMock(side_effect=ValueError("invalid review cursor")))
+    coordinator = _fake_coordinator(store=store, engine=Mock(dino_suspects=[]))
+    connection = _fake_connection()
+
+    await ws_review_doubts.__wrapped__(_fake_hass(_fake_entry(coordinator)), connection, {"id": 22, "entry_id": "e1", "limit": 24, "cursor": "x"})
+
+    connection.send_error.assert_called_once_with(22, ERR_AGENT_REJECTED, "invalid review cursor")
+
+
+async def test_ws_sample_label_passes_the_checked_mark_through() -> None:
+    store = AsyncMock(
+        async_session_uid_for_sample=AsyncMock(return_value="e1"),
+        async_label_sample=AsyncMock(return_value={"sample": {}, "visit": None}),
+    )
+    engine = Mock(async_subject_scores=AsyncMock(return_value=None))
+    hass = _fake_hass(_fake_entry(_fake_coordinator(store=store, engine=engine)))
+
+    await ws_sample_label.__wrapped__(
+        hass, _fake_connection(), {"id": 41, "entry_id": "e1", "sample_uid": "e1-s1", "label": "Kitty", "checked": True}
+    )
+
+    store.async_label_sample.assert_awaited_once_with("e1-s1", "Kitty", None, True)
 
 
 # --- kibble/learning / kibble/learning/subscribe -------------------------------------------------
