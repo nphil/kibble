@@ -41,7 +41,9 @@ def _bare_coordinator(*, last_confirmed_stack: Stack | None) -> KibbleCoordinato
 
 
 def _data(detected_stack: Stack | None) -> SimpleNamespace:
-    return SimpleNamespace(detected_stack=detected_stack, events=(), feeds=())
+    return SimpleNamespace(
+        detected_stack=detected_stack, events=(), feeds=(), schedule=SimpleNamespace(skips=())
+    )
 
 
 # --- _check_stack_change: the core reload-on-change decision -----------------------------------

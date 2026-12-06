@@ -93,7 +93,8 @@ Entities are grouped under one device per feeder.
 | Stack | A select that switches the feeder between the Petkit stack and KibbleOS (it reboots the feeder) |
 
 Actions: `kibble.feed`, `kibble.cancel_feed`, `kibble.schedule_set`, `kibble.schedule_add`,
-`kibble.schedule_remove`, `kibble.schedule_set_enabled`, the `kibble.schedule_card_*` actions,
+`kibble.schedule_remove`, `kibble.schedule_set_enabled`, `kibble.schedule_skip` (skip a schedule's
+next few feeds, or until a date; the feeder does the skipping), the `kibble.schedule_card_*` actions,
 `kibble.wifi_connect`, `kibble.save_clip`, `kibble.record_clip`, `kibble.play_clip`, `kibble.beep`,
 `kibble.call_cats`, `kibble.set_desiccant` and `kibble.clear_training`. Their fields are listed in
 **Developer tools, Actions**.

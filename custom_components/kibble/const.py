@@ -109,6 +109,7 @@ SERVICE_SCHEDULE_SET = "schedule_set"
 SERVICE_SCHEDULE_ADD = "schedule_add"
 SERVICE_SCHEDULE_REMOVE = "schedule_remove"
 SERVICE_SCHEDULE_SET_ENABLED = "schedule_set_enabled"
+SERVICE_SCHEDULE_SKIP = "schedule_skip"
 
 SERVICE_SCHEDULE_CARD_ADD = "schedule_card_add"
 SERVICE_SCHEDULE_CARD_EDIT = "schedule_card_edit"
@@ -129,6 +130,7 @@ ATTR_HOPPER1_G = "hopper1_g"
 ATTR_HOPPER2_G = "hopper2_g"
 ATTR_ENABLED = "enabled"
 ATTR_ENTRY_ID = "entry_id"
+ATTR_UNTIL = "until"
 
 # Matches the device's own per-entry byte range (STUDY-schedule.md §3.3 / Localkit's
 # Configuration.php `a1`/`a2`: 0-50).
@@ -137,6 +139,10 @@ MAX_SCHEDULE_AMOUNT = 50
 # kibbled's own client-side cap: the vendor's 540-byte bus payload clamp allows at most 24
 # 22-byte entries behind the 2-byte header before it would silently truncate the table.
 MAX_SCHEDULE_ENTRIES = 24
+# How many of one entry's next feeds can be skipped at once: the feeder's own cap
+# (`SKIP_MAX` in librefeed's `schedule.rs`), which is the authority; this only lets the service
+# schema say so before a call reaches it.
+MAX_SCHEDULE_SKIP = 14
 
 # Portions, not grams: the feed struct carries one byte per auger and the MCU turns each
 # unit into one dispense cycle.

@@ -342,6 +342,7 @@
     "schedule_add": "mdi:calendar-plus",
     "schedule_remove": "mdi:calendar-remove",
     "schedule_set_enabled": "mdi:calendar-check",
+    "schedule_skip": "mdi:calendar-arrow-right",
     "schedule_card_add": "mdi:calendar-plus-outline",
     "schedule_card_edit": "mdi:calendar-edit-outline",
     "schedule_card_remove": "mdi:calendar-remove-outline",

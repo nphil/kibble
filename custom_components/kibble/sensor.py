@@ -381,11 +381,18 @@ class KibbleScheduleSensor(KibbleEntity, SensorEntity):
                     "amount_l": e.amount_l,
                     "amount_r": e.amount_r,
                     "enabled": e.enabled,
+                    # The real next feed: any pending skip is already counted past.
                     "next_fire": _iso_or_none(e.next_fire_utc),
+                    # Feeds being skipped on purpose, and when each would have happened.
+                    "skip_left": e.skip_left,
+                    "skipping": [_iso_or_none(t) for t in e.skipping_utc],
                 }
                 for e in schedule.entries
             ],
             "last_modified": schedule.last_modified,
+            # False on a feeder whose software predates skipping (the card hides its controls).
+            "skip_supported": schedule.skip_supported,
+            "skip_max": schedule.skip_max,
         }
 
 

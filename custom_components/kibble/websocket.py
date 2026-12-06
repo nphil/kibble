@@ -131,13 +131,18 @@ def _feed_view(coordinator: KibbleCoordinator, feed: dict[str, Any]) -> dict[str
         ):
             if amount and amount > 0:
                 sides.append({"hopper": n, "portions": amount, "food": food or coordinator.hopper_food(n)})
-    return {
+    view: dict[str, Any] = {
         "portions": feed["portions"],
         "scheduled": feed["scheduled"],
         "confirmed": feed["confirmed"],
         "single": single,
         "sides": sides,
     }
+    if feed.get("skipped"):
+        # A scheduled feed somebody skipped on purpose: nothing was dispensed. Only present when
+        # true, so a normal feed's shape is exactly what it always was.
+        view["skipped"] = True
+    return view
 
 
 def _render_feeds(coordinator: KibbleCoordinator, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
