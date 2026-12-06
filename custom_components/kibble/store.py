@@ -48,7 +48,7 @@ if TYPE_CHECKING:
 
 _LOGGER = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 14
+SCHEMA_VERSION = 15
 
 MEDIA_CAP_BYTES = 2 * 1024 * 1024 * 1024  # 2 GiB guard, docs/36-ai-pipeline.md
 MEDIA_CAP_TARGET_RATIO = 0.9  # purge down to 90% of the cap, not to the line
@@ -569,6 +569,20 @@ class _SyncStore:
                 single INTEGER
             );
             CREATE INDEX IF NOT EXISTS idx_feeds_ts ON feeds(ts);
+
+            -- Schema version 15: scheduled feeds a person skipped on purpose (the feeder's own
+            -- skip log, copied here because it keeps only the newest few). Kept apart from
+            -- `feeds` -- nothing was dispensed, so it must never count toward a bowl-fill or
+            -- "who ate" estimate -- and merged into the timeline by `timeline_page`. `ts` is
+            -- when the feed would have happened; `uid` is stable per entry and day, so a repeat
+            -- ingest of the same record changes nothing.
+            CREATE TABLE IF NOT EXISTS skips(
+                uid TEXT PRIMARY KEY,
+                ts INTEGER NOT NULL,
+                amount1 INTEGER,
+                amount2 INTEGER
+            );
+            CREATE INDEX IF NOT EXISTS idx_skips_ts ON skips(ts);
 
             CREATE TABLE IF NOT EXISTS cats(
                 name TEXT PRIMARY KEY,
@@ -1916,6 +1930,49 @@ class _SyncStore:
             },
         }
 
+    # --- skipped scheduled feeds ----------------------------------------------------------------
+
+    def ingest_skips(self, records: Sequence[tuple[str, int, int, int]]) -> None:
+        """Stores `(uid, ts, amount1, amount2)` per skipped feed; a uid already stored is left
+        as it is, so ingesting the feeder's whole skip log on every pass is harmless."""
+        if not records:
+            return
+        self.conn.executemany(
+            "INSERT OR IGNORE INTO skips(uid, ts, amount1, amount2) VALUES (?, ?, ?, ?)", records
+        )
+        self.conn.commit()
+
+    def _skip_timeline_dict(self, row: sqlite3.Row) -> dict[str, Any]:
+        """A skipped feed as a feed row of the timeline: same shape as `_feed_timeline_dict`,
+        with `skipped` set so the card says what happened (and knows there is nothing to open)."""
+        amount1, amount2 = row["amount1"] or 0, row["amount2"] or 0
+        return {
+            "uid": row["uid"],
+            "kind": "feed",
+            "start": row["ts"],
+            "end": row["ts"],
+            "open": False,
+            "cat": None,
+            "identity": None,
+            "confidence": None,
+            "thumb": None,
+            "scene": None,
+            "before": None,
+            "after": None,
+            "sample_count": 0,
+            "feed": {
+                "portions": amount1 + amount2,
+                "scheduled": True,
+                "confirmed": False,
+                "amount1": amount1,
+                "amount2": amount2,
+                "food1": None,
+                "food2": None,
+                "single": None,
+                "skipped": True,
+            },
+        }
+
     # --- kibble/timeline ---------------------------------------------------------------------
 
     def timeline_page(self, *, limit: int, cursor: str | None) -> dict[str, Any]:
@@ -1936,14 +1993,23 @@ class _SyncStore:
                 fetch_n,
             )
             feed_rows = self._page_rows("feeds", "ts", "1=1", (), next_bound, fetch_n)
+            skip_rows = self._page_rows("skips", "ts", "1=1", (), next_bound, fetch_n)
             merged = (
                 [(r["start"], r["uid"], "event", r) for r in event_rows]
                 + [(r["ts"], r["uid"], "feed", r) for r in feed_rows]
+                + [(r["ts"], r["uid"], "skip", r) for r in skip_rows]
             )
             merged.sort(key=lambda t: (-t[0], t[1]))
-            exhausted = len(event_rows) < fetch_n and len(feed_rows) < fetch_n
+            exhausted = (
+                len(event_rows) < fetch_n and len(feed_rows) < fetch_n and len(skip_rows) < fetch_n
+            )
             for start, uid, src, row in merged:
-                item = self._event_timeline_dict(row) if src == "event" else self._feed_timeline_dict(row)
+                if src == "event":
+                    item = self._event_timeline_dict(row)
+                elif src == "skip":
+                    item = self._skip_timeline_dict(row)
+                else:
+                    item = self._feed_timeline_dict(row)
                 if item is not None:
                     items.append(item)
                     next_bound = (start, uid)
@@ -3950,6 +4016,7 @@ class _SyncStore:
         ]
         for uid in feed_uids:
             self._delete_feed(uid)
+        self.conn.execute("DELETE FROM skips WHERE ts<?", (cutoff,))
         self.conn.commit()
 
     def _delete_event(self, uid: str) -> None:
@@ -4206,6 +4273,9 @@ class KibbleStore:
 
     async def async_timeline_page(self, *, limit: int, cursor: str | None) -> dict[str, Any]:
         return await self._run(lambda: self._sync.timeline_page(limit=limit, cursor=cursor))
+
+    async def async_ingest_skips(self, records: Sequence[tuple[str, int, int, int]]) -> None:
+        await self._run(self._sync.ingest_skips, records)
 
     async def async_event_detail(self, uid: str) -> dict[str, Any] | None:
         return await self._run(self._sync.event_detail, uid)

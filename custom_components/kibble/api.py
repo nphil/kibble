@@ -249,6 +249,13 @@ class ScheduleEntry:
     enabled: bool
     #: When kibbled's scheduler will next fire this entry (unix seconds), `None` when disabled.
     next_fire_utc: int | None = None
+    #: How many of this entry's next feeds are being skipped on purpose (kibbled's schedule
+    #: skip, firmware 2026-12 and later; 0 on an older agent, which has no such field). The
+    #: skip is enforced on the feeder, so it holds with Home Assistant down.
+    skip_left: int = 0
+    #: The upcoming fire times (unix seconds) a pending skip swallows, soonest first. `next_fire_utc`
+    #: is already the first feed *after* them.
+    skipping_utc: tuple[int, ...] = ()
 
     @classmethod
     def from_json(cls, data: dict[str, Any]) -> ScheduleEntry:
@@ -260,6 +267,33 @@ class ScheduleEntry:
             amount_r=int(data.get("amount_r") or 0),
             enabled=bool(data.get("enabled", True)),
             next_fire_utc=int(next_fire) if next_fire is not None else None,
+            skip_left=int(data.get("skip_left") or 0),
+            skipping_utc=tuple(int(t) for t in data.get("skipping_utc") or ()),
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class SkippedFeed:
+    """One scheduled feed that was skipped on purpose, from the feeder's short skip log in
+    `GET /schedule`. The feeder keeps only the newest few, so the integration copies each into
+    its own store as it appears (`KibbleStore.ingest_skips`)."""
+
+    entry_id: str
+    date: str  # local calendar date of the occurrence, "YYYY-MM-DD"
+    due_utc: int  # when it would have fed (unix seconds)
+    at_utc: int  # when the feeder resolved it as skipped
+    amount_l: int
+    amount_r: int
+
+    @classmethod
+    def from_json(cls, data: dict[str, Any]) -> SkippedFeed:
+        return cls(
+            entry_id=str(data.get("entry_id", "")),
+            date=str(data.get("date", "")),
+            due_utc=int(data.get("due_utc") or 0),
+            at_utc=int(data.get("at_utc") or 0),
+            amount_l=int(data.get("amount_l") or 0),
+            amount_r=int(data.get("amount_r") or 0),
         )
 
 
@@ -270,6 +304,13 @@ class ScheduleState:
     entries: tuple[ScheduleEntry, ...]
     last_modified: int
     raw: dict[str, Any]
+    #: The most feeds one entry can skip at once; 0 when the agent predates skipping.
+    skip_max: int = 0
+    skips: tuple[SkippedFeed, ...] = ()
+
+    @property
+    def skip_supported(self) -> bool:
+        return self.skip_max > 0
 
     @classmethod
     def from_json(cls, data: dict[str, Any]) -> ScheduleState:
@@ -277,6 +318,8 @@ class ScheduleState:
             entries=tuple(ScheduleEntry.from_json(e) for e in data.get("entries", [])),
             last_modified=int(data.get("last_modified") or 0),
             raw=data,
+            skip_max=int(data.get("skip_max") or 0),
+            skips=tuple(SkippedFeed.from_json(s) for s in data.get("skips") or ()),
         )
 
 
@@ -875,6 +918,20 @@ class KibbleClient:
                 "POST", "/schedule/entry/enabled", {"id": entry_id, "enabled": enabled}
             )
         )
+
+    async def schedule_skip(
+        self, entry_id: str, *, count: int | None = None, until: str | None = None
+    ) -> ScheduleState:
+        """Skip one entry's next `count` feeds (0 cancels a pending skip), or every feed before
+        the local date `until` ("YYYY-MM-DD"). The number is absolute -- it replaces a skip
+        already pending rather than adding to it. A paused entry or an over-cap count is a 400
+        (`KibbleError`) with the feeder's own reason."""
+        payload: dict[str, Any] = {"id": entry_id}
+        if count is not None:
+            payload["count"] = count
+        if until is not None:
+            payload["until"] = until
+        return ScheduleState.from_json(await self._request("POST", "/schedule/entry/skip", payload))
 
     async def cloud(self) -> CloudState:
         return CloudState.from_json(await self._request("GET", "/cloud"))

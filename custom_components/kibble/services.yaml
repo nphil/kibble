@@ -115,6 +115,29 @@ schedule_set_enabled:
       selector:
         boolean:
 
+schedule_skip:
+  fields:
+    device_id:
+      required: true
+      selector:
+        device:
+          integration: kibble
+    entry_id:
+      required: true
+      selector:
+        text:
+    count:
+      required: false
+      selector:
+        number:
+          min: 0
+          max: 14
+          mode: box
+    until:
+      required: false
+      selector:
+        date:
+
 schedule_card_add:
   fields:
     device_id:

@@ -28,6 +28,7 @@ from .const import (
     ATTR_ENTRY_ID,
     ATTR_FEED_ID,
     ATTR_HOPPER,
+    ATTR_UNTIL,
     ATTR_HOPPER1_G,
     ATTR_HOPPER2_G,
     ATTR_HOUR,
@@ -61,6 +62,7 @@ from .const import (
     MAX_DESICCANT_INTERVAL_DAYS,
     MAX_SCHEDULE_AMOUNT,
     MAX_SCHEDULE_ENTRIES,
+    MAX_SCHEDULE_SKIP,
     MIN_AMOUNT,
     MIN_BEEP_COUNT,
     MIN_BEEP_OFF_MS,
@@ -85,6 +87,7 @@ from .const import (
     SERVICE_SCHEDULE_REMOVE,
     SERVICE_SCHEDULE_SET,
     SERVICE_SCHEDULE_SET_ENABLED,
+    SERVICE_SCHEDULE_SKIP,
     SERVICE_SET_DESICCANT,
     SERVICE_WIFI_CONNECT,
     SETUP_BUDGET_SECONDS,
@@ -193,6 +196,20 @@ SCHEDULE_SET_ENABLED_SCHEMA = vol.Schema(
         vol.Required(ATTR_ENTRY_ID): cv.string,
         vol.Required(ATTR_ENABLED): cv.boolean,
     }
+)
+
+SCHEDULE_SKIP_SCHEMA = vol.All(
+    vol.Schema(
+        {
+            vol.Required("device_id"): cv.string,
+            vol.Required(ATTR_ENTRY_ID): cv.string,
+            vol.Exclusive(ATTR_COUNT, "skip"): vol.All(
+                vol.Coerce(int), vol.Range(min=0, max=MAX_SCHEDULE_SKIP)
+            ),
+            vol.Exclusive(ATTR_UNTIL, "skip"): cv.date,
+        }
+    ),
+    cv.has_at_least_one_key(ATTR_COUNT, ATTR_UNTIL),
 )
 
 _SCHEDULE_CARD_HOUR = vol.All(vol.Coerce(int), vol.Range(min=0, max=23))
@@ -714,6 +731,18 @@ def _async_register_services(hass: HomeAssistant) -> None:
         except KibbleError as err:
             raise_agent_action_failed("Schedule set-enabled", err)
 
+    async def handle_schedule_skip(call: ServiceCall) -> None:
+        coordinator = _coordinator_for_device(hass, call.data["device_id"])
+        until = call.data.get(ATTR_UNTIL)
+        try:
+            await coordinator.async_schedule_skip(
+                call.data[ATTR_ENTRY_ID],
+                count=call.data.get(ATTR_COUNT),
+                until=until.isoformat() if until is not None else None,
+            )
+        except KibbleError as err:
+            raise_agent_action_failed("Schedule skip", err)
+
     async def handle_schedule_card_add(call: ServiceCall) -> None:
         coordinator = _coordinator_for_device(hass, call.data.get("device_id"))
         time_str = f"{call.data[ATTR_HOUR]:02d}:{call.data[ATTR_MINUTE]:02d}"
@@ -841,6 +870,9 @@ def _async_register_services(hass: HomeAssistant) -> None:
         SERVICE_SCHEDULE_SET_ENABLED,
         handle_schedule_set_enabled,
         SCHEDULE_SET_ENABLED_SCHEMA,
+    )
+    hass.services.async_register(
+        DOMAIN, SERVICE_SCHEDULE_SKIP, handle_schedule_skip, SCHEDULE_SKIP_SCHEMA
     )
     hass.services.async_register(
         DOMAIN, SERVICE_SCHEDULE_CARD_ADD, handle_schedule_card_add, SCHEDULE_CARD_ADD_SCHEMA

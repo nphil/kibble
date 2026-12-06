@@ -169,6 +169,7 @@ from .api import (
     KibbleNotFoundError,
     LedState,
     ScheduleState,
+    SkippedFeed,
     StackState,
     WifiNetwork,
     WifiState,
@@ -246,6 +247,12 @@ type KibbleConfigEntry = ConfigEntry[KibbleCoordinator]
 
 
 _T = TypeVar("_T")
+
+
+def _skip_uid(skip: SkippedFeed) -> str:
+    """The store's id for one skipped feed: one per entry and local day, so seeing the same
+    record again (every poll repeats the feeder's log) changes nothing."""
+    return f"skip-{skip.entry_id}-{skip.date}"
 
 
 async def _optional(coro: Awaitable[_T], default: _T) -> _T:
@@ -465,6 +472,9 @@ class KibbleCoordinator(DataUpdateCoordinator[KibbleData]):
         # Ingest (docs/36-ai-pipeline.md): one pass in flight at a time, same guard shape as
         # the poll/push paths' own single-in-flight discipline.
         self._ingest_task: asyncio.Task[None] | None = None
+        self._skip_task: asyncio.Task[None] | None = None
+        #: Skipped feeds already copied into the store this run (see `_ingest_skips`).
+        self._skips_seen: set[str] = set()
         # The debounced learning job (`learning.py`): `__init__.py` attaches it right after this
         # coordinator exists and `async_cancel_startup` stops it before the store closes.
         self.learning: LearningManager | None = None
@@ -698,6 +708,8 @@ class KibbleCoordinator(DataUpdateCoordinator[KibbleData]):
         self.async_set_updated_data(data)
         if "events" in frame.fields or "feeds" in frame.fields:
             self._schedule_ingest(data.events, data.feeds)
+        if "schedule" in frame.fields:
+            self._ingest_skips(data.schedule.skips)
 
     async def _async_update_data(self) -> KibbleData:
         try:
@@ -708,7 +720,28 @@ class KibbleCoordinator(DataUpdateCoordinator[KibbleData]):
         self._handle_poll_success()
         self._check_stack_change(data)
         self._schedule_ingest(data.events, data.feeds)
+        self._ingest_skips(data.schedule.skips)
         return data
+
+    def _ingest_skips(self, skips: Sequence[SkippedFeed]) -> None:
+        """Copies skipped scheduled feeds the feeder reports into the store (it keeps only its
+        newest few), so the timeline can say "Skipped the 12:00 PM feed" long after. Only records
+        not yet copied this run cause any work, so a frame that merely repeats the log is free."""
+        fresh = [s for s in skips if _skip_uid(s) not in self._skips_seen]
+        if not fresh or (self._skip_task is not None and not self._skip_task.done()):
+            return
+        self._skip_task = self.hass.async_create_task(self._async_ingest_skips(fresh))
+
+    async def _async_ingest_skips(self, fresh: Sequence[SkippedFeed]) -> None:
+        try:
+            await self.store.async_ingest_skips(
+                [(_skip_uid(s), s.due_utc, s.amount_l, s.amount_r) for s in fresh]
+            )
+        except Exception:  # noqa: BLE001 -- a failed copy must never crash the poll loop
+            _LOGGER.exception("Kibble skipped-feed ingest failed")
+            return
+        self._skips_seen.update(_skip_uid(s) for s in fresh)
+        await self.async_refresh_identity_snapshot()
 
     def _schedule_ingest(
         self, events: Sequence[DetectionEvent], feeds: Sequence[FeedRecord]
@@ -1019,6 +1052,28 @@ class KibbleCoordinator(DataUpdateCoordinator[KibbleData]):
         await self.client.set_schedule_entry_enabled(entry_id, enabled)
         await self.async_request_refresh()
 
+    async def async_schedule_skip(
+        self, card_id: str, *, count: int | None = None, until: str | None = None
+    ) -> None:
+        """Skip one entry's next feeds, or cancel a pending skip (`count=0`). `card_id` is an
+        entry's real id or its card index, like every card-facing write. Not behind
+        `enable_schedule_writes`: it can only withhold a feed, never add or move one, and a
+        feeder that predates skipping is refused here with a plain message rather than a 404."""
+        entry_id = self.resolve_card_entry_id(card_id)
+        if not self.data.schedule.skip_supported:
+            raise ServiceValidationError(
+                translation_domain=DOMAIN,
+                translation_key="schedule_skip_unsupported",
+            )
+        await self.client.schedule_skip(entry_id, count=count, until=until)
+        await self.async_request_refresh()
+
+    async def _restore_skip(self, entry_id: str, skip_left: int) -> None:
+        """Removing and re-adding an entry (the only way to edit one) makes a brand-new entry,
+        which has no skip: put back the one it had."""
+        if skip_left > 0:
+            await self.client.schedule_skip(entry_id, count=skip_left)
+
     def _require_schedule_writes_enabled(self) -> None:
         """Refuses every schedule-card write path (`schedule_card_add`/`_edit`/`_remove`/
         `_toggle`) until an operator has explicitly opted in via the `enable_schedule_writes`
@@ -1072,10 +1127,13 @@ class KibbleCoordinator(DataUpdateCoordinator[KibbleData]):
         immediately rather than waiting for the next poll."""
         self._require_schedule_writes_enabled()
         entry_id = self.resolve_card_entry_id(card_id)
+        previous = next((e for e in self.data.schedule.entries if e.id == entry_id), None)
         try:
             await self.client.remove_schedule_entry(entry_id)
             amount_l, amount_r = self.card_amounts(amount)
             await self.client.add_schedule_entry(time, amount_l, amount_r, True, entry_id)
+            if previous is not None:
+                await self._restore_skip(entry_id, previous.skip_left)
         finally:
             await self.async_request_refresh()
 
@@ -1112,6 +1170,7 @@ class KibbleCoordinator(DataUpdateCoordinator[KibbleData]):
                     continue
                 await self.client.remove_schedule_entry(entry.id)
                 await self.client.add_schedule_entry(entry.time, amount_l, amount_r, entry.enabled, entry.id)
+                await self._restore_skip(entry.id, entry.skip_left)
         finally:
             await self.async_request_refresh()
 

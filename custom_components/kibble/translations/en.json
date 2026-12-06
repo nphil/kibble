@@ -535,6 +535,28 @@
         }
       }
     },
+    "schedule_skip": {
+      "name": "Skip scheduled feeds",
+      "description": "Skip the next few feeds of one schedule entry, then let it carry on by itself. Use a number of feeds, or a date to be back on; 0 cancels a skip already set. The feeder does the skipping, so it holds even if Home Assistant is down. A paused entry cannot be skipped.",
+      "fields": {
+        "device_id": {
+          "name": "Feeder",
+          "description": "The feeder to change."
+        },
+        "entry_id": {
+          "name": "Entry ID",
+          "description": "The id from sensor.cat_feeder_schedule's entries attribute."
+        },
+        "count": {
+          "name": "Feeds to skip",
+          "description": "How many of the entry's next feeds to skip. 0 cancels a skip that is already set."
+        },
+        "until": {
+          "name": "Back on",
+          "description": "Skip every feed before this date; the entry feeds again from that day."
+        }
+      }
+    },
     "schedule_card_add": {
       "name": "Add schedule card entry",
       "description": "Thin adapter for the embedded dispenser-schedule-card: add one entry, delegating to schedule_add with one amount mirrored to both hoppers.",
@@ -801,6 +823,9 @@
     },
     "schedule_writes_disabled": {
       "message": "Schedule writing is disabled until the time encoding is confirmed — see docs/schedule."
+    },
+    "schedule_skip_unsupported": {
+      "message": "This feeder's software is too old to skip feeds. Update the feeder software first."
     },
     "unknown_schedule_entry": {
       "message": "No schedule entry with ID {entry_id}."
