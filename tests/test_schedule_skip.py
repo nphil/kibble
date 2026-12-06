@@ -185,4 +185,5 @@ def test_the_timeline_feed_view_marks_a_skipped_feed_and_leaves_normal_ones_alon
     assert "skipped" not in _feed_view(coordinator, stored)
     view = _feed_view(coordinator, {**stored, "skipped": True})
     assert view["skipped"] is True and view["confirmed"] is False
+    assert view["sides"] == []  # nothing was dispensed, so no per-hopper split for the bowl picture
     assert _render_feeds(coordinator, [{"uid": "x", "feed": {**stored, "skipped": True}}])[0]["feed"]["skipped"]
