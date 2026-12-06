@@ -124,7 +124,9 @@ def _feed_view(coordinator: KibbleCoordinator, feed: dict[str, Any]) -> dict[str
     if single is None:
         single = coordinator.single_hopper
     sides: list[dict[str, Any]] = []
-    if not single:
+    # A skipped feed put nothing in the bowl, so it never reports a per-hopper split (the card's
+    # bowl picture reads the newest feed's split).
+    if not single and not feed.get("skipped"):
         for n, amount, food in (
             (1, feed["amount1"], feed["food1"]),
             (2, feed["amount2"], feed["food2"]),
