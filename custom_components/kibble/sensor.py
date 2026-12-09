@@ -250,6 +250,7 @@ FOUNTAIN_SENSORS: tuple[KibbleFountainSensorDescription, ...] = (
             "percent": f.waste_percent,
             "estimated_liters": f.waste_liters,
             "capacity_liters": WASTE_TANK_LITERS,
+            "flushes_since_empty": f.waste_flushes,
         },
     ),
     KibbleFountainSensorDescription(
