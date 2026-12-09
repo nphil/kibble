@@ -29,7 +29,7 @@ from homeassistant.components.sensor import DEVICE_CLASS_UNITS, SensorDeviceClas
 from homeassistant.const import EntityCategory
 from homeassistant.helpers.entity import EntityDescription
 
-from kibble import binary_sensor, button, camera, image, media_player, number, select, sensor, switch
+from kibble import binary_sensor, button, camera, image, light, media_player, number, select, sensor, switch
 
 
 @dataclass(frozen=True)
@@ -106,8 +106,8 @@ def _all_facts() -> list[EntityFact]:
         facts.append(_fact_from_description("switch", desc))
     for desc in switch.FOUNTAIN_CONFIG_SWITCHES:
         facts.append(_fact_from_description("switch", desc))
-    for desc in switch.FOUNTAIN_LED_SWITCHES:
-        facts.append(_fact_from_description("switch", desc))
+    for desc in light.FOUNTAIN_TANK_LIGHTS:
+        facts.append(_fact_from_description("light", desc))
     for desc in select.SETTING_SELECTS:
         facts.append(_fact_from_description("select", desc))
     for desc in number.AMOUNTS:

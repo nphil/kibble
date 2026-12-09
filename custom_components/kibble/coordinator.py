@@ -1532,9 +1532,14 @@ class KibbleCoordinator(DataUpdateCoordinator[KibbleData]):
         finally:
             await self.async_request_refresh()
 
-    async def async_set_fountain_led(self, led: str, on: bool) -> None:
-        """Manually toggle a fountain red tank indicator LED (`clean_tank` or `dirty_tank`)."""
-        updated = await self.client.set_fountain_led(led, 3 if on else 0)
+    async def async_set_fountain_led_mode(self, led: str, mode: int | str) -> None:
+        """Set a fountain red tank indicator LED (`clean_tank` or `dirty_tank`) to a wire mode
+        (`"auto"`, `0` off, or hardware-timed modes `1`..`7`)."""
+        updated = await self.client.set_fountain_led(led, mode)
         if self.data is not None:
             self.async_set_updated_data(replace(self.data, led=updated))
         await self.async_request_refresh()
+
+    async def async_set_fountain_led(self, led: str, on: bool) -> None:
+        """Manually toggle a fountain red tank indicator LED (`clean_tank` or `dirty_tank`)."""
+        await self.async_set_fountain_led_mode(led, 3 if on else 0)

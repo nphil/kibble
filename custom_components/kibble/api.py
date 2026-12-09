@@ -405,7 +405,7 @@ def _parse_led_channel(value: Any, default: str | int = "auto") -> str | int:
         return value
     if isinstance(value, str):
         stripped = value.strip()
-        if not stripped or stripped == "auto":
+        if not stripped or stripped.lower() == "auto":
             return "auto"
         try:
             return int(stripped)
@@ -421,7 +421,8 @@ class LedState:
     device's own automatic policy (`"auto"`) or a forced override: `0` off, `1` on, `2` blink,
     `3` fast blink. `green` is the second LED element, plain on/off. `camera` is the front
     camera-indicator LED: `"auto"` (on while a stream is being watched) or forced `0`/`1`.
-    On W7H fountains, `clean_tank` and `dirty_tank` carry the two red tank indicator LEDs."""
+    On W7H fountains, `clean_tank` and `dirty_tank` carry the two red tank indicator LEDs:
+    `"auto"`, `0` (off), or hardware-timed Telink MCU modes `1`..`7`."""
 
     white: str | int
     green: int

@@ -84,6 +84,14 @@
         "default": "mdi:account-circle-outline"
       }
     },
+    "light": {
+      "fountain_clean_tank_light": {
+        "default": "mdi:led-on"
+      },
+      "fountain_waste_tank_light": {
+        "default": "mdi:water-alert"
+      }
+    },
     "media_player": {
       "speaker": {
         "default": "mdi:speaker"
@@ -324,12 +332,6 @@
         "state": {
           "off": "mdi:square-outline"
         }
-      },
-      "fountain_clean_tank_light": {
-        "default": "mdi:led-on"
-      },
-      "fountain_waste_tank_light": {
-        "default": "mdi:water-alert"
       }
     },
     "text": {
