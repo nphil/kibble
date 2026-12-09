@@ -56,15 +56,17 @@ def _add_entities(
     entry: KibbleConfigEntry,
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
-    stack = entry.runtime_data.data.detected_stack
+    coordinator = entry.runtime_data
+    stack = coordinator.data.detected_stack
     entities: list[ImageEntity] = []
     if applies_to(Platform.IMAGE, "last_detection_image", stack):
         entities.append(KibbleLastDetectionImage(hass, entry))
-    entities.extend(
-        KibbleDishImage(hass, entry, description)
-        for description in DISH_IMAGES
-        if applies_to(Platform.IMAGE, description.key, stack)
-    )
+    if not coordinator.data.state.is_fountain:
+        entities.extend(
+            KibbleDishImage(hass, entry, description)
+            for description in DISH_IMAGES
+            if applies_to(Platform.IMAGE, description.key, stack)
+        )
     async_add_entities(entities)
 
     if not applies_to(Platform.IMAGE, "cat_avatar", stack):

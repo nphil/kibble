@@ -11,7 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from homeassistant.components.button import ButtonEntity, ButtonEntityDescription
-from homeassistant.const import Platform
+from homeassistant.const import EntityCategory, Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import entity_registry as er
@@ -78,12 +78,99 @@ async def async_setup_entry(
     async_when_data_ready(entry, lambda: _add_entities(entry, async_add_entities))
 
 
+@dataclass(frozen=True, kw_only=True)
+class KibbleFountainButtonDescription(ButtonEntityDescription):
+    """A one-shot fountain action (`POST /fountain/<action>`)."""
+
+    action: str
+    action_label: str
+
+
+FOUNTAIN_BUTTONS: tuple[KibbleFountainButtonDescription, ...] = (
+    KibbleFountainButtonDescription(
+        key="fountain_flush",
+        translation_key="fountain_flush",
+        action="flush",
+        action_label="Flush tray",
+    ),
+    KibbleFountainButtonDescription(
+        key="fountain_turbo_flush",
+        translation_key="fountain_turbo_flush",
+        action="turbo_flush",
+        action_label="Turbo flush",
+    ),
+    KibbleFountainButtonDescription(
+        key="fountain_drain",
+        translation_key="fountain_drain",
+        action="drain",
+        action_label="Manual tray drain",
+    ),
+    KibbleFountainButtonDescription(
+        key="fountain_refill",
+        translation_key="fountain_refill",
+        action="refill",
+        action_label="Refill tray",
+    ),
+    KibbleFountainButtonDescription(
+        key="fountain_reset_cube",
+        translation_key="fountain_reset_cube",
+        action="cube_reset",
+        action_label="Reset Fountain Cube C",
+        entity_category=EntityCategory.CONFIG,
+        entity_registry_enabled_default=False,
+    ),
+    KibbleFountainButtonDescription(
+        key="fountain_reset_lift",
+        translation_key="fountain_reset_lift",
+        action="lift_reset",
+        action_label="Reset FlowLift valve",
+        entity_category=EntityCategory.CONFIG,
+        entity_registry_enabled_default=False,
+    ),
+    KibbleFountainButtonDescription(
+        key="fountain_reset_pump",
+        translation_key="fountain_reset_pump",
+        action="pump_reset",
+        action_label="Reset circulation pump",
+        entity_category=EntityCategory.CONFIG,
+        entity_registry_enabled_default=False,
+    ),
+)
+
+
+class KibbleFountainButton(KibbleEntity, ButtonEntity):
+    """Trigger one fountain maintenance or cycle action."""
+
+    entity_description: KibbleFountainButtonDescription
+
+    def __init__(
+        self, coordinator, description: KibbleFountainButtonDescription
+    ) -> None:
+        super().__init__(coordinator, description.key)
+        self.entity_description = description
+
+    async def async_press(self) -> None:
+        try:
+            await self.coordinator.async_fountain_action(self.entity_description.action)
+        except KibbleError as err:
+            raise_agent_action_failed(self.entity_description.action_label, err)
+
+
 def _add_entities(
     entry: KibbleConfigEntry, async_add_entities: AddConfigEntryEntitiesCallback
 ) -> None:
     coordinator = entry.runtime_data
     stack = coordinator.data.detected_stack
-    entities: list[ButtonEntity] = [KibbleFeedButton(coordinator, d) for d in FEEDS]
+    if coordinator.data.state.is_fountain:
+        entities: list[ButtonEntity] = [
+            KibbleFountainButton(coordinator, d) for d in FOUNTAIN_BUTTONS
+        ]
+        if applies_to(Platform.BUTTON, "beep", stack):
+            entities.append(KibbleBeepButton(coordinator))
+        async_add_entities(entities)
+        return
+
+    entities = [KibbleFeedButton(coordinator, d) for d in FEEDS]
     entities.append(KibbleCancelButton(coordinator))
     if applies_to(Platform.BUTTON, "beep", stack):
         entities.append(KibbleBeepButton(coordinator))

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -17,6 +18,7 @@ from homeassistant.util import dt as dt_util, slugify
 
 from .coordinator import KibbleConfigEntry, KibbleCoordinator
 from .entity import KibbleEntity, async_when_data_ready
+from .fountain import FountainState
 from .stacks import applies_to
 
 # Read-only, coordinator-backed: nothing here writes to the device. See coordinator.py's
@@ -103,24 +105,92 @@ async def async_setup_entry(
     async_when_data_ready(entry, lambda: _add_entities(entry, async_add_entities))
 
 
+@dataclass(frozen=True, kw_only=True)
+class KibbleFountainBinarySensorDescription(BinarySensorEntityDescription):
+    """A fountain binary sensor and how to read it from `FountainState`."""
+
+    value: Callable[[FountainState], bool | None]
+
+
+FOUNTAIN_BINARY_SENSORS: tuple[KibbleFountainBinarySensorDescription, ...] = (
+    KibbleFountainBinarySensorDescription(
+        key="fountain_drinking",
+        translation_key="fountain_drinking",
+        device_class=BinarySensorDeviceClass.OCCUPANCY,
+        value=lambda f: f.drinking,
+    ),
+    KibbleFountainBinarySensorDescription(
+        key="fountain_tray_installed",
+        translation_key="fountain_tray_installed",
+        device_class=BinarySensorDeviceClass.CONNECTIVITY,
+        value=lambda f: f.tray_installed,
+    ),
+    KibbleFountainBinarySensorDescription(
+        key="fountain_clean_tank_installed",
+        translation_key="fountain_clean_tank_installed",
+        device_class=BinarySensorDeviceClass.CONNECTIVITY,
+        value=lambda f: f.clean_tank_installed,
+    ),
+    KibbleFountainBinarySensorDescription(
+        key="fountain_waste_tank_installed",
+        translation_key="fountain_waste_tank_installed",
+        device_class=BinarySensorDeviceClass.CONNECTIVITY,
+        value=lambda f: f.waste_tank_installed,
+    ),
+    KibbleFountainBinarySensorDescription(
+        key="fountain_heating",
+        translation_key="fountain_heating",
+        device_class=BinarySensorDeviceClass.HEAT,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        entity_registry_enabled_default=False,
+        value=lambda f: f.heating,
+    ),
+)
+
+
+class KibbleFountainBinarySensor(KibbleEntity, BinarySensorEntity):
+    """One boolean status reading from a Petkit Eversweet Ultra AI (W7H) fountain."""
+
+    entity_description: KibbleFountainBinarySensorDescription
+
+    def __init__(
+        self,
+        coordinator: KibbleCoordinator,
+        description: KibbleFountainBinarySensorDescription,
+    ) -> None:
+        super().__init__(coordinator, description.key)
+        self.entity_description = description
+
+    @property
+    def is_on(self) -> bool | None:
+        return self.entity_description.value(self.coordinator.data.fountain)
+
+
 def _add_entities(
     entry: KibbleConfigEntry, async_add_entities: AddConfigEntryEntitiesCallback
 ) -> None:
     coordinator = entry.runtime_data
     stack = coordinator.data.detected_stack
-    entities: list[BinarySensorEntity] = [
-        KibbleFeedingSensor(coordinator),
-        KibbleEatingSensor(coordinator),
-        KibbleReachableBinarySensor(coordinator),
-    ]
-    if applies_to(Platform.BINARY_SENSOR, "bowl_empty", stack):
-        entities.append(KibbleBowlEmptySensor(coordinator))
-    entities.extend(
-        KibbleHopperEmptySensor(coordinator, d)
-        for d in HOPPER_EMPTY_SENSORS
-        if applies_to(Platform.BINARY_SENSOR, d.key, stack)
-    )
-    async_add_entities(entities)
+    if coordinator.data.state.is_fountain:
+        entities: list[BinarySensorEntity] = [
+            KibbleFountainBinarySensor(coordinator, d) for d in FOUNTAIN_BINARY_SENSORS
+        ]
+        entities.append(KibbleReachableBinarySensor(coordinator))
+        async_add_entities(entities)
+    else:
+        entities = [
+            KibbleFeedingSensor(coordinator),
+            KibbleEatingSensor(coordinator),
+            KibbleReachableBinarySensor(coordinator),
+        ]
+        if applies_to(Platform.BINARY_SENSOR, "bowl_empty", stack):
+            entities.append(KibbleBowlEmptySensor(coordinator))
+        entities.extend(
+            KibbleHopperEmptySensor(coordinator, d)
+            for d in HOPPER_EMPTY_SENSORS
+            if applies_to(Platform.BINARY_SENSOR, d.key, stack)
+        )
+        async_add_entities(entities)
 
     if not applies_to(Platform.BINARY_SENSOR, "cat_present", stack):
         return

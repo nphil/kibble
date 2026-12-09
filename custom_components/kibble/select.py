@@ -17,6 +17,10 @@ from .api import KibbleError
 from .coordinator import KibbleConfigEntry, KibbleCoordinator
 from .entity import KibbleEntity, async_when_data_ready
 from .errors import raise_agent_action_failed
+from .fountain import (
+    FLOW_MODES as FOUNTAIN_FLOW_MODES,
+    FLUSH_INTENSITIES as FOUNTAIN_FLUSH_INTENSITIES,
+)
 from .stacks import applies_to
 
 # Writes are coordinator-mediated and serialised by api.py's own lock; see coordinator.py's
@@ -37,7 +41,19 @@ def _add_entities(
 ) -> None:
     coordinator = entry.runtime_data
     stack = coordinator.data.detected_stack
-    entities: list[SelectEntity] = [
+    if coordinator.data.state.is_fountain:
+        entities: list[SelectEntity] = [
+            KibbleFountainFlowModeSelect(coordinator),
+            KibbleFountainFlushIntensitySelect(coordinator),
+            KibbleWifiSelect(coordinator),
+            KibbleStackSelect(coordinator),
+        ]
+        if applies_to(Platform.SELECT, "camera_indicator", stack):
+            entities.append(KibbleCameraIndicatorSelect(coordinator))
+        async_add_entities(entities)
+        return
+
+    entities = [
         KibbleWifiSelect(coordinator),
         KibbleStackSelect(coordinator),
     ]
@@ -47,6 +63,55 @@ def _add_entities(
         KibbleSettingSelect(coordinator, d) for d in SETTING_SELECTS if applies_to(Platform.SELECT, d.key, stack)
     )
     async_add_entities(entities)
+
+
+class KibbleFountainFlowModeSelect(KibbleEntity, SelectEntity):
+    """Circulation pump mode for a Petkit Eversweet Ultra AI (W7H) fountain:
+    `off`, `smart` (intermittent / motion-aware), or `continuous`."""
+
+    _attr_translation_key = "fountain_flow_mode"
+
+    def __init__(self, coordinator: KibbleCoordinator) -> None:
+        super().__init__(coordinator, "fountain_flow_mode")
+
+    @property
+    def options(self) -> list[str]:
+        return list(FOUNTAIN_FLOW_MODES)
+
+    @property
+    def current_option(self) -> str | None:
+        return self.coordinator.data.fountain.flow_mode
+
+    async def async_select_option(self, option: str) -> None:
+        try:
+            await self.coordinator.async_set_fountain_flow_mode(option)
+        except KibbleError as err:
+            raise_agent_action_failed("Set water flow", err)
+
+
+class KibbleFountainFlushIntensitySelect(KibbleEntity, SelectEntity):
+    """Automatic flush intensity on a W7H fountain (`gentle`, `standard`, `deep`)."""
+
+    _attr_translation_key = "fountain_flush_intensity"
+    _attr_entity_category = EntityCategory.CONFIG
+    _attr_entity_registry_enabled_default = False
+
+    def __init__(self, coordinator: KibbleCoordinator) -> None:
+        super().__init__(coordinator, "fountain_flush_intensity")
+
+    @property
+    def options(self) -> list[str]:
+        return list(FOUNTAIN_FLUSH_INTENSITIES)
+
+    @property
+    def current_option(self) -> str | None:
+        return self.coordinator.data.fountain.flush_intensity
+
+    async def async_select_option(self, option: str) -> None:
+        try:
+            await self.coordinator.async_set_fountain_setting("flush_intensity", option)
+        except KibbleError as err:
+            raise_agent_action_failed("Set flush intensity", err)
 
 
 class KibbleWifiSelect(KibbleEntity, SelectEntity):

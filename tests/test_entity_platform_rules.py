@@ -92,13 +92,19 @@ def _all_facts() -> list[EntityFact]:
     facts: list[EntityFact] = []
     for desc in sensor.SENSORS:
         facts.append(_fact_from_description("sensor", desc))
+    for desc in sensor.FOUNTAIN_SENSORS:
+        facts.append(_fact_from_description("sensor", desc))
     for desc in sensor.SETTING_SENSORS:
         facts.append(_fact_from_description("sensor", desc))
     for desc in sensor.CALIBRATION_SENSORS:
         facts.append(_fact_from_description("sensor", desc))
     for desc in binary_sensor.HOPPER_EMPTY_SENSORS:
         facts.append(_fact_from_description("binary_sensor", desc))
+    for desc in binary_sensor.FOUNTAIN_BINARY_SENSORS:
+        facts.append(_fact_from_description("binary_sensor", desc))
     for desc in switch.SWITCHES:
+        facts.append(_fact_from_description("switch", desc))
+    for desc in switch.FOUNTAIN_CONFIG_SWITCHES:
         facts.append(_fact_from_description("switch", desc))
     for desc in select.SETTING_SELECTS:
         facts.append(_fact_from_description("select", desc))
@@ -109,6 +115,8 @@ def _all_facts() -> list[EntityFact]:
     for desc in button.FEEDS:
         facts.append(_fact_from_description("button", desc))
     for desc in button.MARK_HOPPER_FULL:
+        facts.append(_fact_from_description("button", desc))
+    for desc in button.FOUNTAIN_BUTTONS:
         facts.append(_fact_from_description("button", desc))
     for desc in sensor.HOPPER_REMAINING_SENSORS:
         facts.append(_fact_from_description("sensor", desc))
@@ -129,8 +137,15 @@ def _all_facts() -> list[EntityFact]:
     facts.append(_fact_from_class("binary_sensor", binary_sensor.KibbleReachableBinarySensor))
     facts.append(_fact_from_class("binary_sensor", binary_sensor.KibbleCatPresentBinarySensor))
     facts.append(_fact_from_class("switch", switch.KibbleCloudSwitch))
+    facts.append(_fact_from_class("switch", switch.KibbleFountainChildLockSwitch))
+    facts.append(_fact_from_class("switch", switch.KibbleFountainHeaterSwitch))
+    facts.append(_fact_from_class("number", number.KibbleFountainTargetTempNumber))
+    facts.append(_fact_from_class("number", number.KibbleFountainFlushIntervalNumber))
+    facts.append(_fact_from_class("number", number.KibbleFountainWaterChangeCycleNumber))
     facts.append(_fact_from_class("button", button.KibbleCancelButton))
     facts.append(_fact_from_class("select", select.KibbleWifiSelect))
+    facts.append(_fact_from_class("select", select.KibbleFountainFlowModeSelect))
+    facts.append(_fact_from_class("select", select.KibbleFountainFlushIntensitySelect))
     facts.append(_fact_from_class("media_player", media_player.KibbleSpeaker))
     facts.append(_fact_from_class("camera", camera.KibbleCamera))
     return facts

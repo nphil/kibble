@@ -59,6 +59,8 @@ def _add_entities(
     entry: KibbleConfigEntry, async_add_entities: AddConfigEntryEntitiesCallback
 ) -> None:
     coordinator = entry.runtime_data
+    if coordinator.data.state.is_fountain:
+        return
     stack = coordinator.data.detected_stack
     candidates = [
         ("button_pairing", _NODE_PAIRING),

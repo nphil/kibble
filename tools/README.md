@@ -152,7 +152,7 @@ arm-linux-gnueabihf-gcc -B"$SR/lib" -L"$SR/lib" -I"$SR/include" -fPIC -shared \
 #    libdl.so.2 as a *separate* DT_NEEDED (glibc merged libdl into libc.so.6 only from 2.34; the
 #    device is 2.25, so it must stay a separate shared object, exactly what the bullseye/2.31
 #    sysroot naturally produces and a current/2.36+ toolchain would not).
-cd /data/home/Homelabber/kibble/tools
+cd /data/home/KibbleOS/kibble/tools
 arm-linux-gnueabihf-gcc -B"$SR/lib" -L"$SR/lib" -I"$SR/include" \
   -Os -march=armv7-a+fp -mfpu=neon-vfpv4 \
   -o kibble-food kibble-food.c -L/tmp/ax_stubs -lax_engine -lax_sys \

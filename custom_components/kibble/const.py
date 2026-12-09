@@ -6,6 +6,7 @@ DOMAIN = "kibble"
 
 CONF_HOST = "host"
 CONF_PORT = "port"
+CONF_NAME = "name"
 CONF_STREAM_URL = "stream_url"
 #: Another camera entity to take the live stream from -- typically the one a Scrypted (or
 #: Frigate, or go2rtc) integration already publishes for this same device. Preferred over
@@ -86,6 +87,20 @@ SETUP_BUDGET_SECONDS = 5.0
 
 MANUFACTURER = "Petkit"
 MODEL = "YumShare Dual 2"
+MODEL_FOUNTAIN = "Eversweet Ultra AI"
+
+BOARD_FEEDER = "d4sh2"
+BOARD_FOUNTAIN = "w7h"
+
+DEFAULT_FEEDER_NAME = "Cat Feeder"
+DEFAULT_FOUNTAIN_NAME = "Founty"
+
+MIN_FOUNTAIN_TARGET_TEMP_C = 20
+MAX_FOUNTAIN_TARGET_TEMP_C = 34
+MIN_FOUNTAIN_FLUSH_INTERVAL_H = 1
+MAX_FOUNTAIN_FLUSH_INTERVAL_H = 72
+MIN_FOUNTAIN_WATER_CHANGE_DAYS = 1
+MAX_FOUNTAIN_WATER_CHANGE_DAYS = 7
 
 SERVICE_FEED = "feed"
 SERVICE_CANCEL_FEED = "cancel_feed"

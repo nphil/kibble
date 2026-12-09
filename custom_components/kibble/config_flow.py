@@ -24,12 +24,15 @@ from .const import (
     CONF_CORALHUB_URL,
     CONF_ENABLE_SCHEDULE_WRITES,
     CONF_HOST,
+    CONF_NAME,
     CONF_PORT,
     CONF_STREAM_URL,
     CONF_RETENTION_DAYS,
     CONF_SCRYPTED_CLIPS_URL,
     CONF_VISION_JUDGE_MODEL,
     CONF_VISION_JUDGE_URL,
+    DEFAULT_FEEDER_NAME,
+    DEFAULT_FOUNTAIN_NAME,
     DEFAULT_PORT,
     DEFAULT_RETENTION_DAYS,
     DEFAULT_VISION_JUDGE_MODEL,
@@ -38,7 +41,11 @@ from .const import (
 )
 
 SCHEMA = vol.Schema(
-    {vol.Required(CONF_HOST): str, vol.Optional(CONF_PORT, default=DEFAULT_PORT): int}
+    {
+        vol.Required(CONF_HOST): str,
+        vol.Optional(CONF_PORT, default=DEFAULT_PORT): int,
+        vol.Optional(CONF_NAME, default=""): str,
+    }
 )
 
 _MAC_RE = re.compile(r"^[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}$")
@@ -71,10 +78,20 @@ class KibbleConfigFlow(ConfigFlow, domain=DOMAIN):
             except KibbleError:
                 errors["base"] = "unknown"
             else:
-                # The feeder's serial is stable across reboots and address changes.
+                # The device's serial is stable across reboots and address changes.
                 await self.async_set_unique_id(state.serial)
-                self._abort_if_unique_id_configured(updates=dict(user_input))
-                return self.async_create_entry(title="Cat Feeder", data=user_input)
+                entry_data = {
+                    CONF_HOST: user_input[CONF_HOST],
+                    CONF_PORT: user_input[CONF_PORT],
+                }
+                self._abort_if_unique_id_configured(updates=entry_data)
+                custom_name = (user_input.get(CONF_NAME) or "").strip()
+                default_title = (
+                    DEFAULT_FOUNTAIN_NAME if state.is_fountain else DEFAULT_FEEDER_NAME
+                )
+                return self.async_create_entry(
+                    title=custom_name or default_title, data=entry_data
+                )
 
         return self.async_show_form(step_id="user", data_schema=SCHEMA, errors=errors)
 

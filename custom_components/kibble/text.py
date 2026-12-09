@@ -171,9 +171,10 @@ def _add_entities(
     entities: list[TextEntity] = [
         KibbleHourRangeText(coordinator, d) for d in HOUR_RANGES if applies_to(Platform.TEXT, d.key, stack)
     ]
-    entities.extend(
-        KibbleHopperFoodText(coordinator, d) for d in HOPPER_FOODS if applies_to(Platform.TEXT, d.key, stack)
-    )
+    if not coordinator.data.state.is_fountain:
+        entities.extend(
+            KibbleHopperFoodText(coordinator, d) for d in HOPPER_FOODS if applies_to(Platform.TEXT, d.key, stack)
+        )
     async_add_entities(entities)
 
 

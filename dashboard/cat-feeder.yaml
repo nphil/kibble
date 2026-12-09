@@ -1,5 +1,5 @@
-# The "Feeder" dashboard (url_path `cat-feeder`). Applied with
-# `xd://mcp__ha_mcp_ha_config_set_dashboard`; kept here so it is versioned. Design:
+# The "Cat Care" dashboard (url_path `cat-feeder`). Applied with
+# `lovelace/config/save`; kept here so it is versioned. Design:
 # kibble-card/DESIGN.md. Requires HACS: kibble-card, Bubble Card >= 3.2, Mushroom, card-mod,
 # dispenser-schedule-card.
 views:
@@ -221,6 +221,18 @@ views:
                       perform_action: button.press
                       target:
                         entity_id: button.plant_room_cat_feeder_feed_hopper_2
+              # Opens the card's own calibration wizard. It has to go through a hash: this
+              # pop-up is a Bubble Card that lives OUTSIDE the kibble-card element, so its
+              # rows cannot reach the card's internal actions -- the same reason the gear
+              # uses `settings_hash` to come the other way.
+              - type: custom:bubble-card
+                card_type: button
+                button_type: name
+                name: Calibrate bowl
+                icon: mdi:target-variant
+                tap_action:
+                  action: navigate
+                  navigation_path: "#calibrate"
               - type: custom:bubble-card
                 card_type: separator
                 name: Device
@@ -257,6 +269,323 @@ views:
                 icon: mdi:cloud-outline
                 sub_button:
                   - entity: sensor.plant_room_cat_feeder_cloud_connection
+                    show_state: true
+                    show_icon: false
+                    show_background: false
+                    tap_action:
+                      action: more-info
+
+  - title: Founty
+    path: fountain
+    icon: mdi:fountain
+    type: sections
+    max_columns: 3
+    dense_section_placement: true
+    sections:
+      # Hero: live video, Eversweet Ultra dual tanks, vertical flow selector, hold-to-flush.
+      - type: grid
+        column_span: 2
+        cards:
+          - type: custom:kibble-fountain-card
+            name: Founty
+            settings_hash: "#fountain-settings"
+            temp_unit: F
+            grid_options:
+              columns: full
+              rows: auto
+
+      # Cats and fountain status chips — matches the Feeder tab's right column.
+      - type: grid
+        cards:
+          - type: heading
+            heading: Cats
+            heading_style: title
+          - type: custom:mushroom-template-card
+            entity: binary_sensor.founty_kitty_present
+            primary: Kitty
+            secondary: >-
+              {% set seen = state_attr(entity, 'last_seen') %}
+              {% if is_state(entity, 'on') %}At Founty now{% elif seen %}Last drank {{ relative_time(seen | as_datetime) }} ago{% else %}Not seen yet{% endif %}
+            icon: mdi:cat
+            icon_color: teal
+            tap_action:
+              action: navigate
+              navigation_path: /cat-feeder/cats
+            card_mod:
+              style: |
+                mushroom-shape-icon {
+                  --icon-color: #3FA7A0;
+                  --shape-color: rgba(63, 167, 160, {{ '0.28' if is_state(config.entity, 'on') else '0.12' }});
+                }
+          - type: custom:mushroom-template-card
+            entity: binary_sensor.founty_pancake_present
+            primary: Pancake
+            secondary: >-
+              {% set seen = state_attr(entity, 'last_seen') %}
+              {% if is_state(entity, 'on') %}At Founty now{% elif seen %}Last drank {{ relative_time(seen | as_datetime) }} ago{% else %}Not seen yet{% endif %}
+            icon: mdi:cat
+            icon_color: purple
+            tap_action:
+              action: navigate
+              navigation_path: /cat-feeder/cats
+            card_mod:
+              style: |
+                mushroom-shape-icon {
+                  --icon-color: #9A5B9E;
+                  --shape-color: rgba(154, 91, 158, {{ '0.28' if is_state(config.entity, 'on') else '0.12' }});
+                }
+          - type: custom:mushroom-chips-card
+            alignment: start
+            chips:
+              - type: template
+                entity: sensor.founty_detections_today
+                icon: mdi:motion-sensor
+                content: "{{ states(entity) }} today"
+                tap_action:
+                  action: more-info
+              - type: template
+                entity: sensor.founty_water_temperature
+                icon: mdi:thermometer-water
+                content: "{{ states(entity) }} {{ state_attr(entity, 'unit_of_measurement') or '°F' }}"
+                tap_action:
+                  action: more-info
+              - type: template
+                entity: sensor.founty_fountain_cube_c_remaining
+                icon: mdi:cube-outline
+                icon_color: "{{ 'red' if states(entity) | int(30) < 7 else 'disabled' }}"
+                content: "Cube C {{ states(entity) }} days"
+                tap_action:
+                  action: more-info
+              - type: template
+                entity: switch.founty_petkit_cloud
+                icon: "{{ 'mdi:cloud' if is_state(entity, 'on') else 'mdi:cloud-off-outline' }}"
+                icon_color: "{{ 'amber' if is_state(entity, 'on') else 'disabled' }}"
+                content: "{{ 'Petkit cloud on' if is_state(entity, 'on') else 'Local only' }}"
+                tap_action:
+                  action: navigate
+                  navigation_path: "#fountain-settings"
+              - type: template
+                icon: mdi:cog-outline
+                content: Settings
+                tap_action:
+                  action: navigate
+                  navigation_path: "#fountain-settings"
+
+      # Today: drinks, visits, tray cycles, and manual cat tagging for model training.
+      - type: grid
+        column_span: 2
+        cards:
+          - type: heading
+            heading: Today
+            heading_style: title
+          - type: custom:kibble-timeline-card
+            mode: fountain
+            limit: 30
+            grid_options:
+              columns: full
+              rows: auto
+
+      # Fountain settings pop-up — mirrors Feeder's #settings Bubble Card pop-up.
+      - type: grid
+        cards:
+          - type: custom:bubble-card
+            card_type: pop-up
+            hash: "#fountain-settings"
+            name: Fountain settings
+            icon: mdi:cog-outline
+            popup_mode: fit-content
+            width_desktop: 540px
+            cards:
+              - type: custom:bubble-card
+                card_type: separator
+                name: Water and tanks
+                icon: mdi:water-outline
+              - type: custom:bubble-card
+                card_type: button
+                button_type: state
+                entity: sensor.founty_clean_tank
+                name: Clean tank
+                icon: mdi:cup-water
+              - type: custom:bubble-card
+                card_type: button
+                button_type: state
+                entity: sensor.founty_waste_tank
+                name: Waste tank
+                icon: mdi:water-off-outline
+              - type: custom:bubble-card
+                card_type: button
+                button_type: name
+                entity: button.founty_turbo_flush
+                name: Turbo flush
+                icon: mdi:waves-arrow-right
+                tap_action:
+                  action: perform-action
+                  perform_action: button.press
+                  target:
+                    entity_id: button.founty_turbo_flush
+              - type: custom:bubble-card
+                card_type: button
+                button_type: name
+                entity: button.founty_manual_tray_drain
+                name: Manual tray drain
+                icon: mdi:water-minus
+                tap_action:
+                  action: perform-action
+                  perform_action: button.press
+                  target:
+                    entity_id: button.founty_manual_tray_drain
+              - type: custom:bubble-card
+                card_type: button
+                button_type: name
+                entity: button.founty_refill_tray
+                name: Refill tray
+                icon: mdi:water-plus
+                tap_action:
+                  action: perform-action
+                  perform_action: button.press
+                  target:
+                    entity_id: button.founty_refill_tray
+              - type: custom:bubble-card
+                card_type: separator
+                name: Automation and cycles
+                icon: mdi:autorenew
+              - type: custom:bubble-card
+                card_type: button
+                button_type: switch
+                entity: switch.founty_auto_flush
+                name: Auto flush
+                icon: mdi:water-sync
+              - type: custom:bubble-card
+                card_type: select
+                entity: select.founty_flush_intensity
+                name: Flush intensity
+                icon: mdi:speedometer
+              - type: custom:bubble-card
+                card_type: button
+                button_type: slider
+                entity: number.founty_flush_interval
+                name: Flush interval
+                icon: mdi:timer-outline
+                show_state: true
+              - type: custom:bubble-card
+                card_type: button
+                button_type: switch
+                entity: switch.founty_auto_refill
+                name: Auto refill
+                icon: mdi:water-plus-outline
+              - type: custom:bubble-card
+                card_type: button
+                button_type: slider
+                entity: number.founty_water_change_cycle
+                name: Water change cycle
+                icon: mdi:calendar-refresh-outline
+                show_state: true
+              - type: custom:bubble-card
+                card_type: separator
+                name: Maintenance and safety
+                icon: mdi:wrench-outline
+              - type: custom:bubble-card
+                card_type: button
+                button_type: switch
+                entity: switch.founty_child_lock
+                name: Child lock
+                icon: mdi:lock-outline
+              - type: custom:bubble-card
+                card_type: button
+                button_type: name
+                entity: button.founty_reset_fountain_cube_c
+                name: Reset Fountain Cube C
+                icon: mdi:cube-outline
+                tap_action:
+                  action: perform-action
+                  perform_action: button.press
+                  target:
+                    entity_id: button.founty_reset_fountain_cube_c
+              - type: custom:bubble-card
+                card_type: button
+                button_type: name
+                entity: button.founty_reset_flowlift_valve
+                name: Reset FlowLift valve
+                icon: mdi:valve
+                tap_action:
+                  action: perform-action
+                  perform_action: button.press
+                  target:
+                    entity_id: button.founty_reset_flowlift_valve
+              - type: custom:bubble-card
+                card_type: button
+                button_type: name
+                entity: button.founty_reset_circulation_pump
+                name: Reset circulation pump
+                icon: mdi:pump
+                tap_action:
+                  action: perform-action
+                  perform_action: button.press
+                  target:
+                    entity_id: button.founty_reset_circulation_pump
+              - type: custom:bubble-card
+                card_type: separator
+                name: Camera, lights and sound
+                icon: mdi:video-outline
+              - type: custom:bubble-card
+                card_type: button
+                button_type: switch
+                entity: switch.founty_night_vision
+                name: Night vision
+                icon: mdi:weather-night
+              - type: custom:bubble-card
+                card_type: button
+                button_type: switch
+                entity: switch.founty_white_fill_light
+                name: White fill light
+                icon: mdi:flashlight
+              - type: custom:bubble-card
+                card_type: button
+                button_type: switch
+                entity: switch.founty_status_led_schedule
+                name: Status lights
+                icon: mdi:led-on
+              - type: custom:bubble-card
+                card_type: button
+                button_type: switch
+                entity: switch.founty_drinking_detection
+                name: Drinking detection
+                icon: mdi:cat
+              - type: custom:bubble-card
+                card_type: button
+                button_type: switch
+                entity: switch.founty_microphone
+                name: Microphone
+                icon: mdi:microphone-outline
+              - type: custom:bubble-card
+                card_type: button
+                button_type: switch
+                entity: switch.founty_sound_enabled
+                name: Sound prompts
+                icon: mdi:volume-high
+              - type: custom:bubble-card
+                card_type: button
+                button_type: switch
+                entity: switch.founty_do_not_disturb
+                name: Do-not-disturb
+                icon: mdi:bell-sleep-outline
+              - type: custom:bubble-card
+                card_type: separator
+                name: Device and cloud
+                icon: mdi:fountain
+              - type: custom:bubble-card
+                card_type: select
+                entity: select.founty_wi_fi_network
+                name: Wi-Fi network
+                icon: mdi:wifi
+              - type: custom:bubble-card
+                card_type: button
+                button_type: switch
+                entity: switch.founty_petkit_cloud
+                name: Petkit cloud
+                icon: mdi:cloud-outline
+                sub_button:
+                  - entity: sensor.founty_cloud_connection
                     show_state: true
                     show_icon: false
                     show_background: false
