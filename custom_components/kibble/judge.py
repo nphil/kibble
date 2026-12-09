@@ -394,12 +394,22 @@ class VisionJudge:
     """Background second-opinion judge for one config entry -- see the module docstring for the
     two jobs it runs and the rule table it applies."""
 
-    def __init__(self, hass: HomeAssistant, entry: ConfigEntry, store: KibbleStore) -> None:
+    def __init__(
+        self,
+        hass: HomeAssistant,
+        entry: ConfigEntry,
+        store: KibbleStore,
+        *,
+        base_url: str | None = None,
+        model: str | None = None,
+    ) -> None:
         self._hass = hass
         self._entry = entry
         self._store = store
-        self._base_url = (entry.options.get(CONF_VISION_JUDGE_URL) or "").strip().rstrip("/")
-        self.model = entry.options.get(CONF_VISION_JUDGE_MODEL) or DEFAULT_VISION_JUDGE_MODEL
+        raw_url = base_url if base_url is not None else entry.options.get(CONF_VISION_JUDGE_URL)
+        self._base_url = (raw_url or "").strip().rstrip("/")
+        raw_model = model if model is not None else entry.options.get(CONF_VISION_JUDGE_MODEL)
+        self.model = (raw_model or "").strip() or DEFAULT_VISION_JUDGE_MODEL
         self._pending: dict[str, asyncio.Task[None]] = {}
         self._semaphore = asyncio.Semaphore(JUDGE_CONCURRENCY)
         self._consecutive_failures = 0
