@@ -171,8 +171,21 @@ class FeederState:
     #: landing between two events never loses one, the way reading `last_key` alone could.
     #: Falls back to a one-element tuple built from `last_key` for older LibreFeed builds that
     #: don't yet report `keys`; empty when the feeder has reported neither.
+    #: `keys` ring (oldest first, LibreFeed-only) -- `event.py` diffs this.
     keys: tuple[KeyEvent, ...]
     raw: dict[str, Any]
+    #: Hardware board id reported by `librefeedd` (`"d4sh2"` feeder, `"w7h"` fountain).
+    #: Older feeder builds omit `"board"`, so absent defaults to `"d4sh2"`.
+    board: str = "d4sh2"
+    #: Fountain-only drinking verdict (`GET /state`'s `drinking` on `board-w7h`).
+    drinking: bool = False
+    #: SoC die temperature in °C (`GET /state`'s `soc_temp_c`, when reported).
+    soc_temp_c: float | None = None
+
+    @property
+    def is_fountain(self) -> bool:
+        """True when this device is a Petkit Eversweet Ultra AI (W7H) water fountain."""
+        return self.board == "w7h"
 
     @classmethod
     def from_json(cls, data: dict[str, Any]) -> FeederState:
@@ -234,6 +247,14 @@ class FeederState:
                 else (KeyEvent.from_json(last_key),) if last_key else ()
             ),
             raw=data,
+            board=str(data.get("board") or "d4sh2"),
+            drinking=bool(data.get("drinking")),
+            soc_temp_c=(
+                float(soc_t)
+                if isinstance((soc_t := data.get("soc_temp_c")), (int, float))
+                and not isinstance(soc_t, bool)
+                else None
+            ),
         )
 
 
@@ -1206,4 +1227,14 @@ class KibbleClient:
         payload: dict[str, Any] = {"action": action, "hopper": hopper, **fields}
         return await self._request(
             "POST", "/calibration", payload, busy_error=KibbleCalibrationBusyError
+        )
+
+    async def fountain_command(
+        self, action: str, payload: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
+        """`POST /fountain/<action>`: run a fountain action (`flush`, `drain`, `refill`,
+        `cube_reset`, `flow_mode`, `child_lock`, `heater`). Never fakes success when the
+        fountain daemon rejects or does not yet expose an actuator write route."""
+        return await self._request(
+            "POST", f"/fountain/{quote(action, safe='')}", payload or {}
         )

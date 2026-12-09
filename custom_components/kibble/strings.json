@@ -2,11 +2,12 @@
   "config": {
     "step": {
       "user": {
-        "title": "Connect to your feeder",
-        "description": "Enter the address of the feeder running the Kibble agent.",
+        "title": "Connect to your Kibble device",
+        "description": "Enter the address of the feeder or water fountain running the Kibble agent.",
         "data": {
           "host": "Host",
-          "port": "Port"
+          "port": "Port",
+          "name": "Device name (optional)"
         }
       }
     },
@@ -40,6 +41,21 @@
       },
       "cat_present": {
         "name": "{cat_name} present"
+      },
+      "fountain_drinking": {
+        "name": "Drinking"
+      },
+      "fountain_tray_installed": {
+        "name": "Drinking tray"
+      },
+      "fountain_clean_tank_installed": {
+        "name": "Clean tank seated"
+      },
+      "fountain_waste_tank_installed": {
+        "name": "Waste tank seated"
+      },
+      "fountain_heating": {
+        "name": "Heating"
       }
     },
     "button": {
@@ -72,6 +88,27 @@
       },
       "call_cats": {
         "name": "Call the cats"
+      },
+      "fountain_flush": {
+        "name": "Flush tray"
+      },
+      "fountain_turbo_flush": {
+        "name": "Turbo flush"
+      },
+      "fountain_drain": {
+        "name": "Manual tray drain"
+      },
+      "fountain_refill": {
+        "name": "Refill tray"
+      },
+      "fountain_reset_cube": {
+        "name": "Reset Fountain Cube C"
+      },
+      "fountain_reset_lift": {
+        "name": "Reset FlowLift valve"
+      },
+      "fountain_reset_pump": {
+        "name": "Reset circulation pump"
       }
     },
     "event": {
@@ -160,6 +197,15 @@
       },
       "surplus_standard": {
         "name": "Leftover food threshold"
+      },
+      "fountain_target_temp": {
+        "name": "Target water temperature"
+      },
+      "fountain_flush_interval": {
+        "name": "Auto flush interval"
+      },
+      "fountain_water_change_cycle": {
+        "name": "Water change cycle"
       }
     },
     "sensor": {
@@ -280,6 +326,47 @@
       "recognition": {
         "name": "Recognition"
       },
+      "fountain_clean_level": {
+        "name": "Clean tank",
+        "state": {
+          "full": "Full",
+          "ok": "Good",
+          "low": "Low",
+          "empty": "Empty"
+        }
+      },
+      "fountain_waste_level": {
+        "name": "Waste tank",
+        "state": {
+          "empty": "Empty",
+          "ok": "Good",
+          "high": "High",
+          "full": "Full"
+        }
+      },
+      "fountain_water_temperature": {
+        "name": "Water temperature"
+      },
+      "fountain_activity": {
+        "name": "Activity",
+        "state": {
+          "idle": "Idle",
+          "circulating": "Circulating",
+          "refilling": "Refilling",
+          "draining": "Draining",
+          "flushing": "Flushing",
+          "drinking": "Drinking"
+        }
+      },
+      "fountain_cube_days": {
+        "name": "Fountain Cube C remaining"
+      },
+      "fountain_soc_temperature": {
+        "name": "SoC temperature"
+      },
+      "fountain_dc_voltage": {
+        "name": "Supply voltage"
+      },
       "learning": {
         "name": "Learning",
         "state": {
@@ -380,6 +467,27 @@
       },
       "hopper_divider": {
         "name": "Hopper divider"
+      },
+      "fountain_child_lock": {
+        "name": "Child lock"
+      },
+      "fountain_heater": {
+        "name": "Water heater"
+      },
+      "fountain_auto_flush": {
+        "name": "Auto flush"
+      },
+      "fountain_auto_refill": {
+        "name": "Auto refill"
+      },
+      "fountain_light_assist": {
+        "name": "White fill light"
+      },
+      "fountain_do_not_disturb": {
+        "name": "Do-not-disturb"
+      },
+      "fountain_drink_detection": {
+        "name": "Drinking detection"
       }
     },
     "select": {
@@ -405,6 +513,22 @@
           "auto": "Auto",
           "on": "On",
           "off": "Off"
+        }
+      },
+      "fountain_flow_mode": {
+        "name": "Water flow",
+        "state": {
+          "off": "Off",
+          "smart": "Smart",
+          "continuous": "Continuous"
+        }
+      },
+      "fountain_flush_intensity": {
+        "name": "Flush intensity",
+        "state": {
+          "gentle": "Gentle",
+          "standard": "Standard",
+          "turbo": "Turbo"
         }
       }
     },

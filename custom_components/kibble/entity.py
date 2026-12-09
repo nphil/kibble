@@ -8,7 +8,16 @@ from homeassistant.core import callback
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .const import CONF_HOST, CONF_PORT, DOMAIN, MANUFACTURER, MODEL
+from .const import (
+    CONF_HOST,
+    CONF_PORT,
+    DEFAULT_FEEDER_NAME,
+    DEFAULT_FOUNTAIN_NAME,
+    DOMAIN,
+    MANUFACTURER,
+    MODEL,
+    MODEL_FOUNTAIN,
+)
 from .coordinator import KibbleConfigEntry, KibbleCoordinator
 
 
@@ -52,16 +61,19 @@ class KibbleEntity(CoordinatorEntity[KibbleCoordinator]):
         state = coordinator.data.state
         host = coordinator.entry.data[CONF_HOST]
         port = coordinator.entry.data[CONF_PORT]
+        default_name = DEFAULT_FOUNTAIN_NAME if state.is_fountain else DEFAULT_FEEDER_NAME
+        entry_title = getattr(coordinator.entry, "title", None)
+        device_name = entry_title.strip() if isinstance(entry_title, str) and entry_title.strip() else default_name
         self._attr_unique_id = f"{state.serial}_{key}"
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, state.serial)},
             manufacturer=MANUFACTURER,
-            model=MODEL,
-            name="Cat Feeder",
+            model=MODEL_FOUNTAIN if state.is_fountain else MODEL,
+            name=device_name,
             serial_number=state.serial,
             sw_version=state.firmware,
             # The agent has no web UI of its own, but this is still the right target: it is
-            # the one address that identifies *this* feeder, and clicking through is a
+            # the one address that identifies *this* device, and clicking through is a
             # reasonable way for a user to sanity-check "is this thing even on the network"
             # (a plain GET against it 200s) independent of Home Assistant.
             configuration_url=f"http://{host}:{port}",

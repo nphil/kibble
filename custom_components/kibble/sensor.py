@@ -21,6 +21,8 @@ from homeassistant.const import (
     STATE_UNKNOWN,
     EntityCategory,
     Platform,
+    UnitOfElectricPotential,
+    UnitOfTemperature,
     UnitOfTime,
 )
 from homeassistant.core import HomeAssistant, callback
@@ -32,6 +34,14 @@ from .api import ClipInfo, CloudState, DetectionEvent, FeederState, ScheduleEntr
 from .ble_fallback import CONTROL_PATHS
 from .coordinator import KibbleConfigEntry, KibbleCoordinator
 from .entity import KibbleEntity, async_when_data_ready
+from .fountain import (
+    ACTIVITIES as FOUNTAIN_ACTIVITIES,
+    CLEAN_LEVELS as FOUNTAIN_CLEAN_LEVELS,
+    CLEAN_TANK_LITERS,
+    FountainState,
+    WASTE_LEVELS as FOUNTAIN_WASTE_LEVELS,
+    WASTE_TANK_LITERS,
+)
 from .learning import STATES as LEARNING_STATES
 from .stacks import applies_to
 
@@ -209,12 +219,118 @@ async def async_setup_entry(
     async_when_data_ready(entry, lambda: _add_entities(entry, async_add_entities))
 
 
+@dataclass(frozen=True, kw_only=True)
+class KibbleFountainSensorDescription(SensorEntityDescription):
+    """A fountain sensor and how to read it from `FountainState`."""
+
+    value: Callable[[FountainState], float | int | str | None]
+    attributes: Callable[[FountainState], dict[str, Any]] | None = None
+
+
+FOUNTAIN_SENSORS: tuple[KibbleFountainSensorDescription, ...] = (
+    KibbleFountainSensorDescription(
+        key="fountain_clean_level",
+        translation_key="fountain_clean_level",
+        device_class=SensorDeviceClass.ENUM,
+        options=list(FOUNTAIN_CLEAN_LEVELS),
+        value=lambda f: f.clean_level,
+        attributes=lambda f: {
+            "percent": f.clean_percent,
+            "estimated_liters": f.clean_liters,
+            "capacity_liters": CLEAN_TANK_LITERS,
+        },
+    ),
+    KibbleFountainSensorDescription(
+        key="fountain_waste_level",
+        translation_key="fountain_waste_level",
+        device_class=SensorDeviceClass.ENUM,
+        options=list(FOUNTAIN_WASTE_LEVELS),
+        value=lambda f: f.waste_level,
+        attributes=lambda f: {
+            "percent": f.waste_percent,
+            "estimated_liters": f.waste_liters,
+            "capacity_liters": WASTE_TANK_LITERS,
+        },
+    ),
+    KibbleFountainSensorDescription(
+        key="fountain_water_temperature",
+        translation_key="fountain_water_temperature",
+        device_class=SensorDeviceClass.TEMPERATURE,
+        native_unit_of_measurement=UnitOfTemperature.CELSIUS,
+        state_class=SensorStateClass.MEASUREMENT,
+        value=lambda f: f.water_temp_c,
+    ),
+    KibbleFountainSensorDescription(
+        key="fountain_activity",
+        translation_key="fountain_activity",
+        device_class=SensorDeviceClass.ENUM,
+        options=list(FOUNTAIN_ACTIVITIES),
+        value=lambda f: f.activity,
+    ),
+    KibbleFountainSensorDescription(
+        key="fountain_cube_days",
+        translation_key="fountain_cube_days",
+        native_unit_of_measurement=UnitOfTime.DAYS,
+        state_class=SensorStateClass.MEASUREMENT,
+        value=lambda f: f.cube_days_left,
+    ),
+    KibbleFountainSensorDescription(
+        key="fountain_soc_temperature",
+        translation_key="fountain_soc_temperature",
+        device_class=SensorDeviceClass.TEMPERATURE,
+        native_unit_of_measurement=UnitOfTemperature.CELSIUS,
+        state_class=SensorStateClass.MEASUREMENT,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        entity_registry_enabled_default=False,
+        value=lambda f: f.soc_temp_c,
+    ),
+    KibbleFountainSensorDescription(
+        key="fountain_dc_voltage",
+        translation_key="fountain_dc_voltage",
+        device_class=SensorDeviceClass.VOLTAGE,
+        native_unit_of_measurement=UnitOfElectricPotential.VOLT,
+        state_class=SensorStateClass.MEASUREMENT,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        entity_registry_enabled_default=False,
+        value=lambda f: f.dc_voltage_v,
+    ),
+)
+
+_FOUNTAIN_SHARED_SENSOR_KEYS = frozenset({"firmware", "ble_firmware"})
+
+
 def _add_entities(
     entry: KibbleConfigEntry, async_add_entities: AddConfigEntryEntitiesCallback
 ) -> None:
     coordinator = entry.runtime_data
     stack = coordinator.data.detected_stack
-    entities: list[SensorEntity] = [KibbleSensor(coordinator, d) for d in SENSORS]
+    if coordinator.data.state.is_fountain:
+        entities: list[SensorEntity] = [
+            KibbleFountainSensor(coordinator, d) for d in FOUNTAIN_SENSORS
+        ]
+        entities.extend(
+            KibbleSensor(coordinator, d)
+            for d in SENSORS
+            if d.key in _FOUNTAIN_SHARED_SENSOR_KEYS
+        )
+        fountain_one_offs: list[tuple[str, SensorEntity]] = [
+            ("cloud_connection", KibbleCloudConnectionSensor(coordinator)),
+            ("wifi_network", KibbleWifiNetworkSensor(coordinator)),
+            ("wifi_signal", KibbleWifiSignalSensor(coordinator)),
+            ("last_seen_pet", KibbleLastSeenPetSensor(coordinator)),
+            ("last_detection", KibbleLastDetectionSensor(coordinator)),
+            ("detections_today", KibbleDetectionsTodaySensor(coordinator)),
+            ("recognition", KibbleOverallRecognitionSensor(coordinator)),
+            ("learning", KibbleLearningSensor(coordinator)),
+        ]
+        entities.extend(
+            entity for key, entity in fountain_one_offs if applies_to(Platform.SENSOR, key, stack)
+        )
+        async_add_entities(entities)
+        _register_cat_sensors(entry, coordinator, async_add_entities)
+        return
+
+    entities = [KibbleSensor(coordinator, d) for d in SENSORS]
     entities.extend(KibbleSettingSensor(coordinator, d) for d in SETTING_SENSORS)
     entities.extend(
         KibbleCalibrationSensor(coordinator, d)
@@ -249,7 +365,14 @@ def _add_entities(
     ]
     entities.extend(entity for key, entity in one_offs if applies_to(Platform.SENSOR, key, stack))
     async_add_entities(entities)
+    _register_cat_sensors(entry, coordinator, async_add_entities)
 
+
+def _register_cat_sensors(
+    entry: KibbleConfigEntry,
+    coordinator: KibbleCoordinator,
+    async_add_entities: AddConfigEntryEntitiesCallback,
+) -> None:
     # Per-cat sensors are created dynamically from the identity engine's roster -- there is no
     # fixed list at integration setup, since cats are enrolled over time. Mirrors
     # binary_sensor.py's per-cat presence sensor.
@@ -274,6 +397,27 @@ def _add_entities(
 
     entry.async_on_unload(coordinator.async_add_listener(_add_new_cats))
     _add_new_cats()  # cats already known at setup time
+
+
+class KibbleFountainSensor(KibbleEntity, SensorEntity):
+    """One telemetry reading from a Petkit Eversweet Ultra AI (W7H) water fountain."""
+
+    entity_description: KibbleFountainSensorDescription
+
+    def __init__(
+        self, coordinator: KibbleCoordinator, description: KibbleFountainSensorDescription
+    ) -> None:
+        super().__init__(coordinator, description.key)
+        self.entity_description = description
+
+    @property
+    def native_value(self) -> float | int | str | None:
+        return self.entity_description.value(self.coordinator.data.fountain)
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        hook = self.entity_description.attributes
+        return hook(self.coordinator.data.fountain) if hook is not None else None
 
 
 class KibbleHopperRemainingSensor(KibbleEntity, SensorEntity):

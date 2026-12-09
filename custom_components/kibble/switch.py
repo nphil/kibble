@@ -16,7 +16,7 @@ so that caution no longer applies -- this platform's booleans now also include
 `pet_detection`, `move_detection`, `eat_detection`, `feed_picture`, `eat_video`, `food_warn`,
 `time_display`, `camera`, `light_mode`, `tone_mode` (see LibreFeed's own
 `docs/06-entity-audit.md`, the `writable-after-plumbing` table), the sound gates:
-`sound_enable` (master), `feed_sound` (dispense start/finish chime), `system_sound_enable`
+`sound_enable` (master), `feed_sound` (the feed cue on scheduled feeds), `system_sound_enable`
 (media/mcu reconnect, a hopper going empty, a scheduled fire the MCU refused), and, this
 batch, `smart_frame` (auto-framing: the camera's sub-stream crops to follow the tracked cat,
 easing back to the full frame a few seconds after nothing is detected) -- previously a
@@ -30,6 +30,8 @@ agent would reject."""
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any
 
 from homeassistant.components.switch import SwitchEntity, SwitchEntityDescription
@@ -42,6 +44,7 @@ from .api import KibbleError
 from .coordinator import KibbleConfigEntry
 from .entity import KibbleEntity, async_when_data_ready
 from .errors import raise_agent_action_failed
+from .fountain import FountainState
 from .stacks import applies_to
 
 # Writes are coordinator-mediated and serialised by api.py's own lock; see coordinator.py's
@@ -195,12 +198,130 @@ async def async_setup_entry(
     async_when_data_ready(entry, lambda: _add_entities(entry, async_add_entities))
 
 
+_FOUNTAIN_SHARED_SWITCH_KEYS = frozenset(
+    {
+        "night",
+        "microphone",
+        "pet_detection",
+        "move_detection",
+        "time_display",
+        "camera",
+        "light_mode",
+        "sound_enable",
+        "system_sound_enable",
+        "smart_frame",
+        "detection_overlay",
+        "detection_overlay_ignored",
+    }
+)
+
+
+@dataclass(frozen=True, kw_only=True)
+class KibbleFountainSwitchDescription(SwitchEntityDescription):
+    """A fountain automation/device boolean setting (`POST /fountain/setting`)."""
+
+    setting_key: str
+    value: Callable[[FountainState], bool | None]
+
+
+FOUNTAIN_CONFIG_SWITCHES: tuple[KibbleFountainSwitchDescription, ...] = (
+    KibbleFountainSwitchDescription(
+        key="fountain_auto_flush",
+        translation_key="fountain_auto_flush",
+        setting_key="auto_flush",
+        entity_category=EntityCategory.CONFIG,
+        entity_registry_enabled_default=False,
+        value=lambda f: f.auto_flush,
+    ),
+    KibbleFountainSwitchDescription(
+        key="fountain_auto_refill",
+        translation_key="fountain_auto_refill",
+        setting_key="auto_refill",
+        entity_category=EntityCategory.CONFIG,
+        entity_registry_enabled_default=False,
+        value=lambda f: f.auto_refill,
+    ),
+    KibbleFountainSwitchDescription(
+        key="fountain_light_assist",
+        translation_key="fountain_light_assist",
+        setting_key="light_assist",
+        entity_category=EntityCategory.CONFIG,
+        entity_registry_enabled_default=False,
+        value=lambda f: f.light_assist,
+    ),
+    KibbleFountainSwitchDescription(
+        key="fountain_do_not_disturb",
+        translation_key="fountain_do_not_disturb",
+        setting_key="do_not_disturb",
+        entity_category=EntityCategory.CONFIG,
+        entity_registry_enabled_default=False,
+        value=lambda f: f.do_not_disturb,
+    ),
+    KibbleFountainSwitchDescription(
+        key="fountain_drink_detection",
+        translation_key="fountain_drink_detection",
+        setting_key="drink_detection",
+        entity_category=EntityCategory.CONFIG,
+        entity_registry_enabled_default=False,
+        value=lambda f: f.drink_detection,
+    ),
+)
+
+
+class KibbleFountainSettingSwitch(KibbleEntity, SwitchEntity):
+    """One Petkit Eversweet Ultra (W7H) automation/device toggle."""
+
+    entity_description: KibbleFountainSwitchDescription
+
+    def __init__(self, coordinator, description: KibbleFountainSwitchDescription) -> None:
+        super().__init__(coordinator, description.key)
+        self.entity_description = description
+
+    @property
+    def is_on(self) -> bool | None:
+        return self.entity_description.value(self.coordinator.data.fountain)
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        await self._async_write(True)
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        await self._async_write(False)
+
+    async def _async_write(self, enabled: bool) -> None:
+        try:
+            await self.coordinator.async_set_fountain_setting(
+                self.entity_description.setting_key, enabled
+            )
+        except KibbleError as err:
+            raise_agent_action_failed(f"Set {self.entity_description.setting_key}", err)
+
+
 def _add_entities(
     entry: KibbleConfigEntry, async_add_entities: AddConfigEntryEntitiesCallback
 ) -> None:
     coordinator = entry.runtime_data
     stack = coordinator.data.detected_stack
-    entities: list[SwitchEntity] = [
+    if coordinator.data.state.is_fountain:
+        entities: list[SwitchEntity] = [
+            KibbleFountainChildLockSwitch(coordinator),
+            KibbleFountainHeaterSwitch(coordinator),
+        ]
+        entities.extend(
+            KibbleFountainSettingSwitch(coordinator, d) for d in FOUNTAIN_CONFIG_SWITCHES
+        )
+        entities.extend(
+            KibbleSettingSwitch(coordinator, d)
+            for d in SWITCHES
+            if d.key in _FOUNTAIN_SHARED_SWITCH_KEYS
+            and applies_to(Platform.SWITCH, d.key, stack)
+        )
+        if applies_to(Platform.SWITCH, "cloud", stack):
+            entities.append(KibbleCloudSwitch(coordinator))
+        entities.append(KibbleAutoLearnSwitch(coordinator))
+        async_add_entities(entities)
+        return
+
+    entities = [
         KibbleSettingSwitch(coordinator, d) for d in SWITCHES if applies_to(Platform.SWITCH, d.key, stack)
     ]
     if applies_to(Platform.SWITCH, "cloud", stack):
@@ -208,6 +329,63 @@ def _add_entities(
     entities.append(KibbleHopperDividerSwitch(coordinator))
     entities.append(KibbleAutoLearnSwitch(coordinator))
     async_add_entities(entities)
+
+
+class KibbleFountainChildLockSwitch(KibbleEntity, SwitchEntity):
+    """Physical button child lock on a Petkit Eversweet Ultra AI (W7H) fountain."""
+
+    _attr_translation_key = "fountain_child_lock"
+
+    def __init__(self, coordinator) -> None:
+        super().__init__(coordinator, "fountain_child_lock")
+
+    @property
+    def is_on(self) -> bool | None:
+        return self.coordinator.data.fountain.child_lock
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        await self._async_write(True)
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        await self._async_write(False)
+
+    async def _async_write(self, enabled: bool) -> None:
+        try:
+            await self.coordinator.async_set_fountain_child_lock(enabled)
+        except KibbleError as err:
+            raise_agent_action_failed("Set child lock", err)
+
+
+class KibbleFountainHeaterSwitch(KibbleEntity, SwitchEntity):
+    """Optional PTC water heater module toggle on a W7H fountain.
+
+    Disabled by default in the entity registry (House Rule 4) because the heater module is an
+    optional add-on; users who install it can enable this switch and the companion target
+    temperature control.
+    """
+
+    _attr_translation_key = "fountain_heater"
+    _attr_entity_category = EntityCategory.CONFIG
+    _attr_entity_registry_enabled_default = False
+
+    def __init__(self, coordinator) -> None:
+        super().__init__(coordinator, "fountain_heater")
+
+    @property
+    def is_on(self) -> bool | None:
+        return self.coordinator.data.fountain.heater_enabled
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        await self._async_write(True)
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        await self._async_write(False)
+
+    async def _async_write(self, enabled: bool) -> None:
+        try:
+            await self.coordinator.async_set_fountain_heater(enabled)
+        except KibbleError as err:
+            raise_agent_action_failed("Set water heater", err)
 
 
 class KibbleHopperDividerSwitch(KibbleEntity, SwitchEntity, RestoreEntity):

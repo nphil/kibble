@@ -99,6 +99,8 @@ def _add_entities(
     entry: KibbleConfigEntry, async_add_entities: AddConfigEntryEntitiesCallback
 ) -> None:
     coordinator = entry.runtime_data
+    if coordinator.data.state.is_fountain:
+        return
     if applies_to(Platform.LIGHT, "status_light", coordinator.data.detected_stack):
         async_add_entities([KibbleStatusLight(coordinator)])
 

@@ -40,7 +40,7 @@ from homeassistant.components.number import (
     NumberEntityDescription,
     NumberMode,
 )
-from homeassistant.const import PERCENTAGE, EntityCategory, Platform, UnitOfTime
+from homeassistant.const import PERCENTAGE, EntityCategory, Platform, UnitOfTemperature, UnitOfTime
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.restore_state import RestoreEntity
@@ -52,10 +52,16 @@ from .const import (
     HOPPER_BOTH,
     MAX_AMOUNT,
     MAX_DETECT_INTERVAL_S,
+    MAX_FOUNTAIN_FLUSH_INTERVAL_H,
+    MAX_FOUNTAIN_TARGET_TEMP_C,
+    MAX_FOUNTAIN_WATER_CHANGE_DAYS,
     MAX_SENSITIVITY,
     MAX_SURPLUS_STANDARD,
     MIN_AMOUNT,
     MIN_DETECT_INTERVAL_S,
+    MIN_FOUNTAIN_FLUSH_INTERVAL_H,
+    MIN_FOUNTAIN_TARGET_TEMP_C,
+    MIN_FOUNTAIN_WATER_CHANGE_DAYS,
     MIN_HOPPER_AMOUNT,
     MIN_SENSITIVITY,
     MIN_SURPLUS_STANDARD,
@@ -154,11 +160,31 @@ async def async_setup_entry(
     async_when_data_ready(entry, lambda: _add_entities(entry, async_add_entities))
 
 
+_FOUNTAIN_SHARED_NUMBER_KEYS = frozenset(
+    {"pet_sensitivity", "move_sensitivity", "detect_interval"}
+)
+
+
 def _add_entities(
     entry: KibbleConfigEntry, async_add_entities: AddConfigEntryEntitiesCallback
 ) -> None:
     coordinator = entry.runtime_data
     stack = coordinator.data.detected_stack
+    if coordinator.data.state.is_fountain:
+        fountain_entities: list[NumberEntity] = [
+            KibbleFountainTargetTempNumber(coordinator),
+            KibbleFountainFlushIntervalNumber(coordinator),
+            KibbleFountainWaterChangeCycleNumber(coordinator),
+        ]
+        fountain_entities.extend(
+            KibbleSettingNumber(coordinator, d)
+            for d in SETTING_NUMBERS
+            if d.key in _FOUNTAIN_SHARED_NUMBER_KEYS
+            and applies_to(Platform.NUMBER, d.key, stack)
+        )
+        async_add_entities(fountain_entities)
+        return
+
     entities: list[NumberEntity] = [
         KibbleFeedAmount(coordinator, description) for description in AMOUNTS
     ]
@@ -168,6 +194,95 @@ def _add_entities(
     if applies_to(Platform.NUMBER, "eating_hold", stack):
         entities.append(KibbleEatHoldNumber(coordinator))
     async_add_entities(entities)
+
+
+class KibbleFountainTargetTempNumber(KibbleEntity, NumberEntity):
+    """Target water temperature (°C) for the optional PTC heater module on a W7H fountain.
+
+    Disabled by default (House Rule 4) because the heater module is optional hardware.
+    """
+
+    _attr_translation_key = "fountain_target_temp"
+    _attr_device_class = NumberDeviceClass.TEMPERATURE
+    _attr_native_unit_of_measurement = UnitOfTemperature.CELSIUS
+    _attr_native_min_value = MIN_FOUNTAIN_TARGET_TEMP_C
+    _attr_native_max_value = MAX_FOUNTAIN_TARGET_TEMP_C
+    _attr_native_step = 1
+    _attr_mode = NumberMode.BOX
+    _attr_entity_category = EntityCategory.CONFIG
+    _attr_entity_registry_enabled_default = False
+
+    def __init__(self, coordinator) -> None:
+        super().__init__(coordinator, "fountain_target_temp")
+
+    @property
+    def native_value(self) -> float | None:
+        val = self.coordinator.data.fountain.target_temp_c
+        return float(val) if val is not None else None
+
+    async def async_set_native_value(self, value: float) -> None:
+        try:
+            await self.coordinator.async_set_fountain_target_temp(int(round(value)))
+        except KibbleError as err:
+            raise_agent_action_failed("Set target water temperature", err)
+
+
+class KibbleFountainFlushIntervalNumber(KibbleEntity, NumberEntity):
+    """Automatic flush interval in hours (`flushCycle` on Petkit W7H)."""
+
+    _attr_translation_key = "fountain_flush_interval"
+    _attr_native_unit_of_measurement = UnitOfTime.HOURS
+    _attr_native_min_value = MIN_FOUNTAIN_FLUSH_INTERVAL_H
+    _attr_native_max_value = MAX_FOUNTAIN_FLUSH_INTERVAL_H
+    _attr_native_step = 1
+    _attr_mode = NumberMode.BOX
+    _attr_entity_category = EntityCategory.CONFIG
+    _attr_entity_registry_enabled_default = False
+
+    def __init__(self, coordinator) -> None:
+        super().__init__(coordinator, "fountain_flush_interval")
+
+    @property
+    def native_value(self) -> float | None:
+        val = self.coordinator.data.fountain.flush_interval_hours
+        return float(val) if val is not None else None
+
+    async def async_set_native_value(self, value: float) -> None:
+        try:
+            await self.coordinator.async_set_fountain_setting(
+                "flush_interval_hours", int(round(value))
+            )
+        except KibbleError as err:
+            raise_agent_action_failed("Set flush interval", err)
+
+
+class KibbleFountainWaterChangeCycleNumber(KibbleEntity, NumberEntity):
+    """Scheduled full water-change interval in days (`waterChangeCycle` on Petkit W7H)."""
+
+    _attr_translation_key = "fountain_water_change_cycle"
+    _attr_native_unit_of_measurement = UnitOfTime.DAYS
+    _attr_native_min_value = MIN_FOUNTAIN_WATER_CHANGE_DAYS
+    _attr_native_max_value = MAX_FOUNTAIN_WATER_CHANGE_DAYS
+    _attr_native_step = 1
+    _attr_mode = NumberMode.BOX
+    _attr_entity_category = EntityCategory.CONFIG
+    _attr_entity_registry_enabled_default = False
+
+    def __init__(self, coordinator) -> None:
+        super().__init__(coordinator, "fountain_water_change_cycle")
+
+    @property
+    def native_value(self) -> float | None:
+        val = self.coordinator.data.fountain.water_change_cycle_days
+        return float(val) if val is not None else None
+
+    async def async_set_native_value(self, value: float) -> None:
+        try:
+            await self.coordinator.async_set_fountain_setting(
+                "water_change_cycle_days", int(round(value))
+            )
+        except KibbleError as err:
+            raise_agent_action_failed("Set water change cycle", err)
 
 
 class KibbleFeedAmount(KibbleEntity, NumberEntity, RestoreEntity):

@@ -193,6 +193,7 @@ from .const import (
     ISSUE_FEEDER_UNRESPONSIVE_SINCE_START,
     MAX_AMOUNT,
 )
+from .fountain import FountainState
 from .ingest import IdentityEngine, Ingestor
 from .store import DeviceIdentitySummary, KibbleStore
 from .push import Frame, KibblePush, KibblePushClosed, KibblePushUnsupported, merge_frame
@@ -318,6 +319,11 @@ class KibbleData:
     #: config entry needs reloading. Never touched by a push frame (`push.py`'s `_PARSERS` has
     #: no `"stack"`/`"detected_stack"` entry), so it only ever changes on a fresh poll.
     detected_stack: Stack | None = None
+
+    @property
+    def fountain(self) -> FountainState:
+        """Parsed fountain snapshot derived from `state.raw` + `config`."""
+        return FountainState.from_raw(self.state.raw, self.config)
 
 
 def _rtsp_url(entry: KibbleConfigEntry) -> str:
@@ -1481,3 +1487,47 @@ class KibbleCoordinator(DataUpdateCoordinator[KibbleData]):
         result = await self.client.calibration_action(action, hopper, **fields)
         await self.async_refresh()
         return result
+
+    async def async_fountain_action(self, action: str) -> dict[str, Any]:
+        """Run a one-shot fountain action (`flush`, `drain`, `refill`, `cube_reset`)."""
+        try:
+            return await self.client.fountain_command(action)
+        finally:
+            await self.async_request_refresh()
+
+    async def async_set_fountain_flow_mode(self, mode: str) -> dict[str, Any]:
+        """Set the fountain circulation mode (`off`, `smart`, `continuous`)."""
+        try:
+            return await self.client.fountain_command("flow_mode", {"mode": mode})
+        finally:
+            await self.async_request_refresh()
+
+    async def async_set_fountain_child_lock(self, enabled: bool) -> dict[str, Any]:
+        """Toggle the fountain's physical button lock."""
+        try:
+            return await self.client.fountain_command("child_lock", {"enabled": enabled})
+        finally:
+            await self.async_request_refresh()
+
+    async def async_set_fountain_heater(self, enabled: bool) -> dict[str, Any]:
+        """Toggle the optional PTC water heater module."""
+        try:
+            return await self.client.fountain_command("heater", {"enabled": enabled})
+        finally:
+            await self.async_request_refresh()
+
+    async def async_set_fountain_target_temp(self, temp_c: int) -> dict[str, Any]:
+        """Set the target water temperature (°C) for the optional PTC heater module."""
+        try:
+            return await self.client.fountain_command("heater", {"target_temp_c": temp_c})
+        finally:
+            await self.async_request_refresh()
+
+    async def async_set_fountain_setting(self, key: str, value: Any) -> dict[str, Any]:
+        """Update one fountain cycle/automation setting (`auto_flush`, `auto_refill`,
+        `flush_intensity`, `flush_interval_hours`, `water_change_cycle_days`, `light_assist`,
+        `do_not_disturb`, `drink_detection`)."""
+        try:
+            return await self.client.fountain_command("setting", {key: value})
+        finally:
+            await self.async_request_refresh()
