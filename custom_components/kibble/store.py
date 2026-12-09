@@ -4098,6 +4098,23 @@ class KibbleStore:
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix=f"kibble-store-{entry_id[:8]}")
         self._sync: _SyncStore | None = None
         self._learning_listener: Callable[[int, int], None] | None = None
+        self._peer_stores_fn: Callable[[], list[KibbleStore]] | None = None
+        self._suppress_peer_notify = False
+
+    def set_peer_stores_provider(self, fn: Callable[[], list[KibbleStore]] | None) -> None:
+        """Supplies sibling Kibble entries' stores so all household devices (e.g. Feeder +
+        Founty) share enrolled cats and pool trained identity embeddings."""
+        self._peer_stores_fn = fn
+
+    def _peer_stores(self) -> list[KibbleStore]:
+        if self._peer_stores_fn is None:
+            return []
+        return [p for p in self._peer_stores_fn() if p is not self and p._sync is not None]
+
+    def consume_peer_notify_suppressed(self) -> bool:
+        val = self._suppress_peer_notify
+        self._suppress_peer_notify = False
+        return val
 
     def set_learning_listener(self, listener: Callable[[int, int], None] | None) -> None:
         """`listener(gen, answers)` is called on the event loop after any store job that changed
@@ -4209,8 +4226,14 @@ class KibbleStore:
     async def async_events_for_reclassify(self, cutoff: int) -> list[str]:
         return await self._run(self._sync.events_for_reclassify, cutoff)
 
-    async def async_all_training_features(self) -> list[tuple[str, identity.Features]]:
+    async def _async_own_all_training_features(self) -> list[tuple[str, identity.Features]]:
         return await self._run(self._sync.all_training_features)
+
+    async def async_all_training_features(self) -> list[tuple[str, identity.Features]]:
+        rows = list(await self._async_own_all_training_features())
+        for peer in self._peer_stores():
+            rows.extend(await peer._async_own_all_training_features())
+        return rows
 
     async def async_coral_embedding(
         self, row_kind: str, row_uid: str, crop_kind: str, model_id: str
@@ -4237,10 +4260,18 @@ class KibbleStore:
     ) -> list[dict[str, Any]]:
         return await self._run(self._sync.samples_needing_coral_for_event, event_uid, body_model, face_model)
 
-    async def async_all_training_coral_features(
+    async def _async_own_all_training_coral_features(
         self, body_model: str, face_model: str | None
     ) -> list[tuple[str, coral_identity.CoralFeatures]]:
         return await self._run(self._sync.all_training_coral_features, body_model, face_model)
+
+    async def async_all_training_coral_features(
+        self, body_model: str, face_model: str | None
+    ) -> list[tuple[str, coral_identity.CoralFeatures]]:
+        rows = list(await self._async_own_all_training_coral_features(body_model, face_model))
+        for peer in self._peer_stores():
+            rows.extend(await peer._async_own_all_training_coral_features(body_model, face_model))
+        return rows
 
     async def async_coral_features_for_event(
         self, event_uid: str, body_model: str, face_model: str | None
@@ -4252,11 +4283,25 @@ class KibbleStore:
     ) -> dict[int, list[coral_identity.CoralFeatures]]:
         return await self._run(self._sync.coral_features_by_sid_for_family, uid, body_model, face_model)
 
-    async def async_training_embedding_counts(self, model_id: str) -> tuple[int, int]:
+    async def _async_own_training_embedding_counts(self, model_id: str) -> tuple[int, int]:
         return await self._run(self._sync.training_embedding_counts, model_id)
 
-    async def async_all_training_dino_embeddings(self, model_id: str) -> list[dino_identity.TrainingEmbedding]:
+    async def async_training_embedding_counts(self, model_id: str) -> tuple[int, int]:
+        have, total = await self._async_own_training_embedding_counts(model_id)
+        for peer in self._peer_stores():
+            ph, pt = await peer._async_own_training_embedding_counts(model_id)
+            have += ph
+            total += pt
+        return have, total
+
+    async def _async_own_all_training_dino_embeddings(self, model_id: str) -> list[dino_identity.TrainingEmbedding]:
         return await self._run(self._sync.all_training_dino_embeddings, model_id)
+
+    async def async_all_training_dino_embeddings(self, model_id: str) -> list[dino_identity.TrainingEmbedding]:
+        rows = list(await self._async_own_all_training_dino_embeddings(model_id))
+        for peer in self._peer_stores():
+            rows.extend(await peer._async_own_all_training_dino_embeddings(model_id))
+        return rows
 
     async def async_record_recognizer_agreement(
         self, event_uid: str, dino_label: str | None, coral_label: str | None,
@@ -4306,7 +4351,9 @@ class KibbleStore:
     async def async_learning_failed(self, error: str) -> None:
         await self._run(self._sync.learning_failed, error)
 
-    async def async_touch_training_generation(self) -> None:
+    async def async_touch_training_generation(self, *, notify_peers: bool = True) -> None:
+        if not notify_peers:
+            self._suppress_peer_notify = True
         await self._run(self._sync.touch_training_generation)
 
     async def async_replan_session(
@@ -4360,11 +4407,43 @@ class KibbleStore:
     async def async_cats_overview(self, retention_days: int) -> dict[str, Any]:
         return await self._run(self._sync.cats_overview, retention_days)
 
-    async def async_add_cat(self, name: str) -> None:
+    async def _async_own_add_cat(self, name: str) -> None:
         await self._run(self._sync.add_cat, name)
 
-    async def async_delete_cat(self, name: str) -> None:
+    async def async_add_cat(self, name: str) -> None:
+        await self._async_own_add_cat(name)
+        for peer in self._peer_stores():
+            await peer._async_own_add_cat(name)
+
+    async def _async_own_delete_cat(self, name: str) -> None:
         await self._run(self._sync.delete_cat, name)
+
+    async def async_delete_cat(self, name: str) -> None:
+        await self._async_own_delete_cat(name)
+        for peer in self._peer_stores():
+            await peer._async_own_delete_cat(name)
+
+    async def async_sync_cats_from(self, other: KibbleStore) -> int:
+        """Copies any missing enrolled cats (and coat descriptions) from a peer Kibble store."""
+        other_cats = await other.async_cats()
+        if not other_cats:
+            return 0
+        own_names = {str(c.get("name", "")) for c in await self.async_cats()}
+        own_descs = await self.async_cat_descriptions()
+        other_descs = await other.async_cat_descriptions()
+        added = 0
+        for c in other_cats:
+            name = str(c.get("name", "")).strip()
+            if not name:
+                continue
+            if name not in own_names:
+                await self._async_own_add_cat(name)
+                own_names.add(name)
+                added += 1
+            desc = (other_descs.get(name) or "").strip()
+            if desc and not (own_descs.get(name) or "").strip():
+                await self.async_set_cat_description(name, desc)
+        return added
 
     async def async_training_counts(self, cat: str) -> dict[str, int]:
         return await self._run(self._sync.training_counts, cat)

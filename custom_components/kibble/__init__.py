@@ -47,6 +47,9 @@ from .const import (
     CONF_CORALHUB_URL,
     CONF_HOST,
     CONF_PORT,
+    CONF_VISION_JUDGE_MODEL,
+    CONF_VISION_JUDGE_URL,
+    DEFAULT_VISION_JUDGE_MODEL,
     DEFAULT_BEEP_COUNT,
     DEFAULT_BEEP_OFF_MS,
     DEFAULT_BEEP_ON_MS,
@@ -95,7 +98,7 @@ from .const import (
 from .coordinator import KibbleConfigEntry, KibbleCoordinator
 from .coral_client import CoralHubClient
 from .coral_identity import CoralRecognizer
-from .dino_identity import DinoRecognizer
+from .dino_identity import DINO_MODEL_ID, DinoRecognizer
 from .eating_clips import ClipLinker
 from .errors import (
     raise_agent_action_failed,
@@ -395,6 +398,32 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     return True
 
 
+def _shared_option(hass: HomeAssistant, entry: KibbleConfigEntry, key: str, default: str = "") -> str:
+    """Reads an AI/recognizer option from `entry`, falling back to any sibling Kibble entry
+    when blank so adding a second device (e.g. Founty) automatically inherits CoralHub & Vision Judge."""
+    own = (entry.options.get(key) or "").strip()
+    if own:
+        return own
+    for other in hass.config_entries.async_entries(DOMAIN):
+        if other.entry_id == entry.entry_id:
+            continue
+        val = (other.options.get(key) or "").strip()
+        if val:
+            return val
+    return default
+
+
+def _peer_coordinators(hass: HomeAssistant, entry_id: str) -> list[KibbleCoordinator]:
+    peers: list[KibbleCoordinator] = []
+    for other in hass.config_entries.async_entries(DOMAIN):
+        if other.entry_id == entry_id:
+            continue
+        coord = getattr(other, "runtime_data", None)
+        if isinstance(coord, KibbleCoordinator):
+            peers.append(coord)
+    return peers
+
+
 async def async_setup_entry(hass: HomeAssistant, entry: KibbleConfigEntry) -> bool:
     """Set up one feeder, returning within `SETUP_BUDGET_SECONDS` however the feeder is doing.
 
@@ -422,11 +451,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: KibbleConfigEntry) -> bo
         async_get_clientsession(hass), entry.data[CONF_HOST], entry.data[CONF_PORT]
     )
     store = KibbleStore(hass, entry.entry_id)
-    coralhub_url = (entry.options.get(CONF_CORALHUB_URL) or "").strip()
+    store.set_peer_stores_provider(lambda: [c.store for c in _peer_coordinators(hass, entry.entry_id)])
+    coralhub_url = _shared_option(hass, entry, CONF_CORALHUB_URL)
     coral_recognizer: CoralRecognizer | None = None
     dino_recognizer: DinoRecognizer | None = None
     if coralhub_url:
-        coralhub_token = (entry.options.get(CONF_CORALHUB_TOKEN) or "").strip()
+        coralhub_token = _shared_option(hass, entry, CONF_CORALHUB_TOKEN)
         coralhub_client = CoralHubClient(hass, coralhub_url, coralhub_token)
         coral_recognizer = CoralRecognizer(hass, store, coralhub_client)
         # Its own client: a CoralHub without the DINOv3 model must only silence DINOv3, never
@@ -434,13 +464,20 @@ async def async_setup_entry(hass: HomeAssistant, entry: KibbleConfigEntry) -> bo
         dino_recognizer = DinoRecognizer(hass, store, CoralHubClient(hass, coralhub_url, coralhub_token))
     engine = IdentityEngine(hass, store, coral_recognizer, dino_recognizer)
     clip_linker = ClipLinker(hass, entry, store)
-    vision_judge = VisionJudge(hass, entry, store)
+    vision_judge = VisionJudge(
+        hass,
+        entry,
+        store,
+        base_url=_shared_option(hass, entry, CONF_VISION_JUDGE_URL),
+        model=_shared_option(hass, entry, CONF_VISION_JUDGE_MODEL, DEFAULT_VISION_JUDGE_MODEL),
+    )
     ingestor = Ingestor(hass, entry.entry_id, client, store, engine, clip_linker, vision_judge)
     coordinator = KibbleCoordinator(hass, entry, client, store, engine, ingestor)
     ingestor.coordinator = coordinator
     vision_judge.coordinator = coordinator
     # The learning job (`learning.py`): the store tells it whenever the training gallery changes,
-    # so a label never waits for -- or has to ask for -- a relearn.
+    # so a label never waits for -- or has to ask for -- a relearn. Also notifies sibling Kibble
+    # entries (e.g. Feeder <-> Founty) without bouncing back so both devices learn together.
     learning = LearningManager(
         hass,
         entry.entry_id,
@@ -450,7 +487,16 @@ async def async_setup_entry(hass: HomeAssistant, entry: KibbleConfigEntry) -> bo
         refresh_snapshot=coordinator.async_refresh_identity_snapshot,
     )
     coordinator.learning = learning
-    store.set_learning_listener(learning.notify)
+
+    def _on_gallery_changed(gen: int, answers: int) -> None:
+        learning.notify(gen, answers)
+        if store.consume_peer_notify_suppressed():
+            return
+        for peer in _peer_coordinators(hass, entry.entry_id):
+            if peer.learning is not None:
+                hass.async_create_task(peer.store.async_touch_training_generation(notify_peers=False))
+
+    store.set_learning_listener(_on_gallery_changed)
     if coral_recognizer is not None:
         # Wired post-construction -- same chicken-and-egg reason `ingestor.coordinator`/
         # `vision_judge.coordinator` are: a batch of freshly backfilled centroids marks the
@@ -461,6 +507,30 @@ async def async_setup_entry(hass: HomeAssistant, entry: KibbleConfigEntry) -> bo
         dino_recognizer.on_progress = store.async_touch_training_generation
     entry.runtime_data = coordinator
     await coordinator.async_setup_store()
+    # Sync enrolled cats (names & coat descriptions) bidirectionally with any already-loaded
+    # sibling Kibble entries so Feeder and Founty share the same household cat roster regardless
+    # of config-entry boot order, and wake peers so they reclassify with the pooled gallery.
+    for peer in _peer_coordinators(hass, entry.entry_id):
+        try:
+            gained_self = await store.async_sync_cats_from(peer.store)
+            gained_peer = await peer.store.async_sync_cats_from(store)
+            if gained_peer > 0:
+                await peer.async_refresh_identity_snapshot()
+            if gained_self > 0 or gained_peer > 0:
+                _LOGGER.info(
+                    "Kibble synced household cats between %s and %s (+%d / +%d)",
+                    entry.title, peer.entry.title, gained_self, gained_peer,
+                )
+            # Trigger a non-propagating relearn on peers if this store brought training data,
+            # and on self if the peer already has training data (e.g. Feeder -> new Founty).
+            own_have, _ = await store._async_own_training_embedding_counts(DINO_MODEL_ID)
+            peer_have, _ = await peer.store._async_own_training_embedding_counts(DINO_MODEL_ID)
+            if own_have > 0 and peer.learning is not None:
+                await peer.store.async_touch_training_generation(notify_peers=False)
+            if peer_have > 0:
+                await store.async_touch_training_generation(notify_peers=False)
+        except Exception:  # noqa: BLE001
+            _LOGGER.debug("Kibble peer cat/gallery sync skipped for %s", peer.entry.title, exc_info=True)
     # Fills any blank cat coat description (Contract 3), as its own background task -- never
     # blocking entry setup, since a busy-model deferral (docs/40-vision-judge.md) can now take
     # up to an hour. Started before the first poll so the very first verdicts have a chance

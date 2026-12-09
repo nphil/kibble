@@ -294,90 +294,84 @@ views:
               columns: full
               rows: auto
 
-      # Cats and fountain status chips — matches the Feeder tab's right column.
+      # Cats and fountain status — mirrors the Feeder tab's side-by-side layout identically.
       - type: grid
         cards:
           - type: heading
             heading: Cats
             heading_style: title
+            icon: mdi:cat
+            tap_action:
+              action: navigate
+              navigation_path: /cat-feeder/cats
           - type: custom:mushroom-template-card
-            entity: binary_sensor.founty_kitty_present
+            entity: binary_sensor.plant_room_founty_kitty_present
             primary: Kitty
             secondary: >-
               {% set seen = state_attr(entity, 'last_seen') %}
-              {% if is_state(entity, 'on') %}At Founty now{% elif seen %}Last drank {{ relative_time(seen | as_datetime) }} ago{% else %}Not seen yet{% endif %}
+              {% if is_state(entity, 'on') %}At Founty now{% elif seen %}Last here {{ relative_time(seen | as_datetime) }} ago{% else %}Not seen yet{% endif %}
             icon: mdi:cat
             icon_color: teal
             tap_action:
               action: navigate
-              navigation_path: /cat-feeder/cats
-            card_mod:
+              navigation_path: /cat-feeder/cats#cat=Kitty
+            grid_options:
+              columns: 6
+            uix:
               style: |
                 mushroom-shape-icon {
                   --icon-color: #3FA7A0;
                   --shape-color: rgba(63, 167, 160, {{ '0.28' if is_state(config.entity, 'on') else '0.12' }});
                 }
+            picture: >-
+              {% if states('image.plant_room_cat_feeder_kitty_avatar') not in ['unknown','unavailable'] %}{{ state_attr('image.plant_room_cat_feeder_kitty_avatar', 'entity_picture') }}{% endif %}
           - type: custom:mushroom-template-card
-            entity: binary_sensor.founty_pancake_present
+            entity: binary_sensor.plant_room_founty_pancake_present
             primary: Pancake
             secondary: >-
               {% set seen = state_attr(entity, 'last_seen') %}
-              {% if is_state(entity, 'on') %}At Founty now{% elif seen %}Last drank {{ relative_time(seen | as_datetime) }} ago{% else %}Not seen yet{% endif %}
+              {% if is_state(entity, 'on') %}At Founty now{% elif seen %}Last here {{ relative_time(seen | as_datetime) }} ago{% else %}Not seen yet{% endif %}
             icon: mdi:cat
             icon_color: purple
             tap_action:
               action: navigate
-              navigation_path: /cat-feeder/cats
-            card_mod:
+              navigation_path: /cat-feeder/cats#cat=Pancake
+            grid_options:
+              columns: 6
+            uix:
               style: |
                 mushroom-shape-icon {
                   --icon-color: #9A5B9E;
                   --shape-color: rgba(154, 91, 158, {{ '0.28' if is_state(config.entity, 'on') else '0.12' }});
                 }
-          - type: custom:mushroom-chips-card
-            alignment: start
-            chips:
-              - type: template
-                entity: sensor.founty_detections_today
-                icon: mdi:motion-sensor
-                content: "{{ states(entity) }} today"
-                tap_action:
-                  action: more-info
-              - type: template
-                entity: sensor.founty_water_temperature
-                icon: mdi:thermometer-water
-                content: "{{ states(entity) }} {{ state_attr(entity, 'unit_of_measurement') or '°F' }}"
-                tap_action:
-                  action: more-info
-              - type: template
-                entity: sensor.founty_fountain_cube_c_remaining
-                icon: mdi:cube-outline
-                icon_color: "{{ 'red' if states(entity) | int(30) < 7 else 'disabled' }}"
-                content: "Cube C {{ states(entity) }} days"
-                tap_action:
-                  action: more-info
-              - type: template
-                entity: switch.founty_petkit_cloud
-                icon: "{{ 'mdi:cloud' if is_state(entity, 'on') else 'mdi:cloud-off-outline' }}"
-                icon_color: "{{ 'amber' if is_state(entity, 'on') else 'disabled' }}"
-                content: "{{ 'Petkit cloud on' if is_state(entity, 'on') else 'Local only' }}"
-                tap_action:
-                  action: navigate
-                  navigation_path: "#fountain-settings"
-              - type: template
-                icon: mdi:cog-outline
-                content: Settings
-                tap_action:
-                  action: navigate
-                  navigation_path: "#fountain-settings"
+            picture: >-
+              {% if states('image.plant_room_cat_feeder_pancake_avatar') not in ['unknown','unavailable'] %}{{ state_attr('image.plant_room_cat_feeder_pancake_avatar', 'entity_picture') }}{% endif %}
+          - type: custom:mushroom-template-card
+            entity: sensor.plant_room_founty_activity
+            icon: mdi:water-sync
+            icon_color: light-blue
+            primary: >-
+              {% set auto = is_state('switch.plant_room_founty_auto_flush', 'on') %}
+              {% set hrs = states('number.plant_room_founty_auto_flush_interval') | int(24) %}
+              {% set inten = states('select.plant_room_founty_flush_intensity') | title %}
+              {% if auto %}Auto flush every {{ hrs }} h · {{ inten }}{% else %}Auto flush paused{% endif %}
+            secondary: >-
+              Clean {{ states('sensor.plant_room_founty_clean_tank') }} · Waste {{ states('sensor.plant_room_founty_waste_tank') }} · Cube C {{ states('sensor.plant_room_founty_fountain_cube_c_remaining') }}d
+            tap_action:
+              action: navigate
+              navigation_path: "#fountain-settings"
+            grid_options:
+              columns: 12
+            layout: horizontal
 
-      # Today: drinks, visits, tray cycles, and manual cat tagging for model training.
+      # Activity: drinks, visits, tray cycles, and manual cat tagging for model training.
       - type: grid
         column_span: 2
         cards:
           - type: heading
-            heading: Today
+            heading: Activity
             heading_style: title
+            icon: mdi:timeline-clock-outline
           - type: custom:kibble-timeline-card
             mode: fountain
             limit: 30
