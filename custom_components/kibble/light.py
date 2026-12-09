@@ -11,14 +11,23 @@ privacy meaning and keeps its own entity (`select.KibbleCameraIndicatorSelect`).
 from __future__ import annotations
 
 import colorsys
+from dataclasses import dataclass
 from typing import Any
 
-from homeassistant.components.light import ATTR_EFFECT, ColorMode, LightEntity, LightEntityFeature
+from homeassistant.components.light import (
+    ATTR_EFFECT,
+    ColorMode,
+    LightEntity,
+    LightEntityDescription,
+    LightEntityFeature,
+)
 from homeassistant.const import EntityCategory, Platform
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .api import KibbleError
+from .const import DOMAIN
 from .coordinator import KibbleConfigEntry, KibbleCoordinator
 from .entity import KibbleEntity, async_when_data_ready
 from .errors import raise_agent_action_failed
@@ -86,6 +95,60 @@ _EFFECT_LIST = [
     _effect_name(3, 1),
 ]
 
+# W7H fountain red tank indicator LEDs (`clean_tank` and `dirty_tank`): the Telink MCU drives
+# 7 hardware-timed patterns plus `"auto"` (firmware signals low water / full waste tank) and `0`
+# (off) over `GET`/`POST /led`.
+FOUNTAIN_TANK_LED_EFFECTS: list[str] = [
+    "Auto",
+    "Solid",
+    "Breathe",
+    "Slow breathe",
+    "Slow blink",
+    "Blink",
+    "Fast blink",
+    "Flash",
+]
+
+_FOUNTAIN_WIRE_MODE_BY_EFFECT: dict[str, str | int] = {
+    "Auto": "auto",
+    "Solid": 3,
+    "Breathe": 2,
+    "Slow breathe": 7,
+    "Slow blink": 4,
+    "Blink": 1,
+    "Fast blink": 5,
+    "Flash": 6,
+}
+
+_FOUNTAIN_WIRE_MODE_BY_EFFECT_LOWER: dict[str, str | int] = {
+    name.lower(): mode for name, mode in _FOUNTAIN_WIRE_MODE_BY_EFFECT.items()
+}
+
+_FOUNTAIN_EFFECT_BY_WIRE_MODE: dict[str | int, str] = {
+    mode: name for name, mode in _FOUNTAIN_WIRE_MODE_BY_EFFECT.items()
+}
+
+
+@dataclass(frozen=True, kw_only=True)
+class KibbleFountainTankLightDescription(LightEntityDescription):
+    """One red tank indicator LED on a W7H fountain (`GET`/`POST /led`)."""
+
+    led_key: str
+
+
+FOUNTAIN_TANK_LIGHTS: tuple[KibbleFountainTankLightDescription, ...] = (
+    KibbleFountainTankLightDescription(
+        key="fountain_clean_tank_light",
+        translation_key="fountain_clean_tank_light",
+        led_key="clean_tank",
+    ),
+    KibbleFountainTankLightDescription(
+        key="fountain_waste_tank_light",
+        translation_key="fountain_waste_tank_light",
+        led_key="dirty_tank",
+    ),
+)
+
 
 async def async_setup_entry(
     hass: HomeAssistant,
@@ -100,9 +163,113 @@ def _add_entities(
 ) -> None:
     coordinator = entry.runtime_data
     if coordinator.data.state.is_fountain:
+        async_add_entities(
+            [KibbleFountainTankLight(coordinator, desc) for desc in FOUNTAIN_TANK_LIGHTS]
+        )
         return
     if applies_to(Platform.LIGHT, "status_light", coordinator.data.detected_stack):
         async_add_entities([KibbleStatusLight(coordinator)])
+
+
+class KibbleFountainTankLight(KibbleEntity, LightEntity):
+    """One of the W7H fountain's two red tank indicator LEDs (`clean_tank` / `dirty_tank`),
+    driven over `GET`/`POST /led` with hardware-timed Telink MCU effects.
+
+    Enabled by default and primary (no `EntityCategory.CONFIG`): the user explicitly controls
+    these as manual lights and status signals. Mirrors `KibbleStatusLight`'s `"auto"` convention:
+    `"auto"` reports `is_on = True` with `effect = "Auto"`, while `0` reports `is_on = False`
+    with `effect = None`."""
+
+    entity_description: KibbleFountainTankLightDescription
+
+    def __init__(
+        self, coordinator: KibbleCoordinator, description: KibbleFountainTankLightDescription
+    ) -> None:
+        super().__init__(coordinator, description.key)
+        self.entity_description = description
+
+    def _raw_mode(self) -> str | int | None:
+        led = self.coordinator.data.led
+        if led is None:
+            return None
+        value = getattr(led, self.entity_description.led_key, None)
+        if isinstance(value, str):
+            stripped = value.strip()
+            if stripped.lower() == "auto":
+                return "auto"
+            try:
+                return int(stripped)
+            except ValueError:
+                return stripped
+        return value
+
+    @property
+    def available(self) -> bool:
+        return super().available and self.coordinator.data.led is not None
+
+    @property
+    def supported_color_modes(self) -> set[ColorMode]:
+        return {ColorMode.ONOFF}
+
+    @property
+    def color_mode(self) -> ColorMode:
+        return ColorMode.ONOFF
+
+    @property
+    def supported_features(self) -> LightEntityFeature:
+        return LightEntityFeature.EFFECT
+
+    @property
+    def effect_list(self) -> list[str]:
+        return list(FOUNTAIN_TANK_LED_EFFECTS)
+
+    @property
+    def is_on(self) -> bool | None:
+        mode = self._raw_mode()
+        if mode is None:
+            return None
+        return mode not in (0, "0")
+
+    @property
+    def effect(self) -> str | None:
+        mode = self._raw_mode()
+        if mode is None or mode in (0, "0"):
+            return None
+        return _FOUNTAIN_EFFECT_BY_WIRE_MODE.get(mode)
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        effect = kwargs.get(ATTR_EFFECT)
+        if effect is not None:
+            wire_mode = (
+                _FOUNTAIN_WIRE_MODE_BY_EFFECT_LOWER.get(effect.strip().lower())
+                if isinstance(effect, str)
+                else None
+            )
+            if wire_mode is None:
+                raise ServiceValidationError(
+                    translation_domain=DOMAIN,
+                    translation_key="unknown_light_effect",
+                    translation_placeholders={
+                        "effect": str(effect),
+                        "effects": ", ".join(FOUNTAIN_TANK_LED_EFFECTS),
+                    },
+                )
+        else:
+            wire_mode = 3
+        try:
+            await self.coordinator.async_set_fountain_led_mode(
+                self.entity_description.led_key, wire_mode
+            )
+        except KibbleError as err:
+            raise_agent_action_failed(f"Set {self.entity_description.led_key} light", err)
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        try:
+            await self.coordinator.async_set_fountain_led_mode(
+                self.entity_description.led_key, 0
+            )
+        except KibbleError as err:
+            raise_agent_action_failed(f"Set {self.entity_description.led_key} light", err)
 
 
 class KibbleStatusLight(KibbleEntity, LightEntity):

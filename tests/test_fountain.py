@@ -161,14 +161,16 @@ def test_fountain_translations_present_and_synced() -> None:
             "fountain_reset_lift",
             "fountain_reset_pump",
         ],
+        "light": [
+            "fountain_clean_tank_light",
+            "fountain_waste_tank_light",
+        ],
         "select": ["fountain_flow_mode", "fountain_flush_intensity"],
         "switch": [
             "fountain_child_lock",
             "fountain_heater",
             "fountain_auto_flush",
             "fountain_auto_refill",
-            "fountain_clean_tank_light",
-            "fountain_waste_tank_light",
             "fountain_do_not_disturb",
             "fountain_drink_detection",
         ],
@@ -186,13 +188,20 @@ def test_fountain_translations_present_and_synced() -> None:
 
     assert "name" in strings["config"]["step"]["user"]["data"]
     assert "fountain_light_assist" not in strings["entity"]["switch"]
+    assert "fountain_clean_tank_light" not in strings["entity"]["switch"]
+    assert "fountain_waste_tank_light" not in strings["entity"]["switch"]
+
+    icons = json.loads((_COMP_DIR / "icons.json").read_text())
+    assert icons["entity"]["light"]["fountain_clean_tank_light"] == {"default": "mdi:led-on"}
+    assert icons["entity"]["light"]["fountain_waste_tank_light"] == {"default": "mdi:water-alert"}
+    assert "fountain_clean_tank_light" not in icons["entity"]["switch"]
+    assert "fountain_waste_tank_light" not in icons["entity"]["switch"]
 
 
 def test_fountain_deep_clean_state_and_entities() -> None:
     from kibble.button import FOUNTAIN_BUTTONS
     from kibble.sensor import FOUNTAIN_SENSORS
-    from kibble.switch import FOUNTAIN_CONFIG_SWITCHES, FOUNTAIN_LED_SWITCHES, KibbleFountainLedSwitch
-    from kibble.api import LedState
+    from kibble.switch import FOUNTAIN_CONFIG_SWITCHES
 
     default_state = fountain.FountainState.from_raw({})
     assert default_state.deep_clean_stage == "idle"
@@ -218,30 +227,181 @@ def test_fountain_deep_clean_state_and_entities() -> None:
     assert btn_actions["fountain_deep_clean_stop"] == "deep_clean_stop"
 
     assert all(d.key != "fountain_light_assist" for d in FOUNTAIN_CONFIG_SWITCHES)
-    led_keys = {d.key: d for d in FOUNTAIN_LED_SWITCHES}
-    assert set(led_keys) == {"fountain_clean_tank_light", "fountain_waste_tank_light"}
-    for desc in led_keys.values():
+
+
+def test_led_state_parses_all_fountain_tank_modes() -> None:
+    from kibble.api import LedState
+
+    for mode in range(8):
+        led = LedState.from_json(
+            {"white": "auto", "green": 0, "camera": "auto", "clean_tank": mode, "dirty_tank": str(mode)}
+        )
+        assert led.clean_tank == mode
+        assert led.dirty_tank == mode
+
+    led_auto = LedState.from_json({"clean_tank": "auto", "dirty_tank": "Auto"})
+    assert led_auto.clean_tank == "auto"
+    assert led_auto.dirty_tank == "auto"
+
+
+async def test_fountain_tank_lights_effects_and_wire_contract() -> None:
+    from types import MethodType, SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    import pytest
+    from homeassistant.components.light import ATTR_EFFECT, ColorMode, LightEntityFeature
+    from homeassistant.exceptions import ServiceValidationError
+
+    from kibble.api import FeederState, KibbleClient, LedState
+    from kibble.coordinator import KibbleCoordinator
+    from kibble.light import (
+        FOUNTAIN_TANK_LED_EFFECTS,
+        FOUNTAIN_TANK_LIGHTS,
+        KibbleFountainTankLight,
+        _add_entities,
+    )
+    from kibble import switch as switch_mod
+
+    assert not hasattr(switch_mod, "FOUNTAIN_LED_SWITCHES")
+    assert not hasattr(switch_mod, "KibbleFountainLedSwitch")
+
+    descs = {d.key: d for d in FOUNTAIN_TANK_LIGHTS}
+    assert set(descs) == {"fountain_clean_tank_light", "fountain_waste_tank_light"}
+    assert descs["fountain_clean_tank_light"].led_key == "clean_tank"
+    assert descs["fountain_waste_tank_light"].led_key == "dirty_tank"
+    for desc in descs.values():
         assert desc.entity_category is None
         assert desc.entity_registry_enabled_default is True
 
-    led = LedState.from_json({"white": "auto", "green": 0, "camera": "auto", "clean_tank": 3, "dirty_tank": 0})
-    assert led.clean_tank == 3
-    assert led.dirty_tank == 0
+    expected_effects = [
+        ("Auto", "auto"),
+        ("Solid", 3),
+        ("Breathe", 2),
+        ("Slow breathe", 7),
+        ("Slow blink", 4),
+        ("Blink", 1),
+        ("Fast blink", 5),
+        ("Flash", 6),
+    ]
+    assert FOUNTAIN_TANK_LED_EFFECTS == [name for name, _ in expected_effects]
 
-    from types import SimpleNamespace
+    # _add_entities creates both tank lights for a fountain.
+    added: list[KibbleFountainTankLight] = []
+    fake_entry = SimpleNamespace(
+        data={"host": "192.0.2.90", "port": 8765},
+        options={},
+    )
+    fake_coord = SimpleNamespace(
+        data=SimpleNamespace(
+            state=FeederState.from_json({"serial": "W7H001", "board": "w7h"}),
+            led=LedState.from_json({"clean_tank": "auto", "dirty_tank": 0}),
+            detected_stack=None,
+        ),
+        entry=fake_entry,
+        last_update_success=True,
+    )
+    fake_entry.runtime_data = fake_coord
+    _add_entities(fake_entry, added.extend)
+    assert [e.entity_description.key for e in added] == [
+        "fountain_clean_tank_light",
+        "fountain_waste_tank_light",
+    ]
 
-    clean_ent = object.__new__(KibbleFountainLedSwitch)
-    clean_ent.entity_description = led_keys["fountain_clean_tank_light"]
-    clean_ent.coordinator = SimpleNamespace(last_update_success=True, data=SimpleNamespace(led=led))
+    clean_ent, waste_ent = added
+    assert clean_ent.supported_color_modes == {ColorMode.ONOFF}
+    assert clean_ent.color_mode == ColorMode.ONOFF
+    assert clean_ent.supported_features == LightEntityFeature.EFFECT
+    assert clean_ent.effect_list == FOUNTAIN_TANK_LED_EFFECTS
+    assert clean_ent.available is True
     assert clean_ent.is_on is True
-
-    waste_ent = object.__new__(KibbleFountainLedSwitch)
-    waste_ent.entity_description = led_keys["fountain_waste_tank_light"]
-    waste_ent.coordinator = SimpleNamespace(last_update_success=True, data=SimpleNamespace(led=led))
+    assert clean_ent.effect == "Auto"
     assert waste_ent.is_on is False
+    assert waste_ent.effect is None
 
-    led_str = LedState.from_json({"clean_tank": "on", "dirty_tank": "3"})
-    clean_ent.coordinator = SimpleNamespace(last_update_success=True, data=SimpleNamespace(led=led_str))
-    waste_ent.coordinator = SimpleNamespace(last_update_success=True, data=SimpleNamespace(led=led_str))
-    assert clean_ent.is_on is True
-    assert waste_ent.is_on is True
+    # Every hardware mode maps cleanly to is_on + effect.
+    for effect_name, wire_mode in expected_effects:
+        led = LedState.from_json({"clean_tank": wire_mode, "dirty_tank": wire_mode})
+        fake_coord.data = SimpleNamespace(led=led)
+        assert clean_ent.is_on is True
+        assert clean_ent.effect == effect_name
+        assert waste_ent.is_on is True
+        assert waste_ent.effect == effect_name
+
+    # Off (0 and "0") -> is_on False, effect None.
+    for off_val in (0, "0"):
+        fake_coord.data = SimpleNamespace(
+            led=SimpleNamespace(clean_tank=off_val, dirty_tank=off_val)
+        )
+        assert clean_ent.is_on is False
+        assert clean_ent.effect is None
+        assert waste_ent.is_on is False
+        assert waste_ent.effect is None
+
+    # Missing /led payload -> unavailable.
+    fake_coord.data = SimpleNamespace(led=None)
+    assert clean_ent.available is False
+    assert clean_ent.is_on is None
+    assert clean_ent.effect is None
+
+    # Wire-level verification of turn_on (default, all 8 effects, case-insensitive) and turn_off.
+    class _FakeResp:
+        def __init__(self, body):
+            self.status = 200
+            self._body = body
+
+        async def json(self, content_type=None):
+            return self._body
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+    class _FakeSession:
+        def __init__(self):
+            self.calls: list[tuple[str, str, dict]] = []
+
+        def request(self, method: str, url: str, **kwargs):
+            payload = kwargs.get("json")
+            self.calls.append((method, url, payload))
+            body = {"white": "auto", "green": 0, "camera": "auto", "clean_tank": "auto", "dirty_tank": "auto"}
+            body.update(payload or {})
+            return _FakeResp(body)
+
+    session = _FakeSession()
+    client = KibbleClient(session, "192.0.2.90", 8765)
+    coord = SimpleNamespace(
+        client=client,
+        data=None,
+        async_set_updated_data=lambda d: None,
+        async_request_refresh=AsyncMock(),
+        last_update_success=True,
+    )
+    coord.async_set_fountain_led_mode = MethodType(KibbleCoordinator.async_set_fountain_led_mode, coord)
+    clean_ent.coordinator = coord
+    waste_ent.coordinator = coord
+
+    # Default turn_on (no effect) -> Solid (3).
+    await clean_ent.async_turn_on()
+    assert session.calls[-1] == ("POST", "http://192.0.2.90:8765/led", {"clean_tank": 3})
+
+    # All 8 effects on clean_tank and case-insensitive on dirty_tank.
+    for effect_name, wire_mode in expected_effects:
+        await clean_ent.async_turn_on(**{ATTR_EFFECT: effect_name})
+        assert session.calls[-1] == ("POST", "http://192.0.2.90:8765/led", {"clean_tank": wire_mode})
+
+        await waste_ent.async_turn_on(**{ATTR_EFFECT: effect_name.lower()})
+        assert session.calls[-1] == ("POST", "http://192.0.2.90:8765/led", {"dirty_tank": wire_mode})
+
+    # turn_off -> 0.
+    await clean_ent.async_turn_off()
+    assert session.calls[-1] == ("POST", "http://192.0.2.90:8765/led", {"clean_tank": 0})
+    await waste_ent.async_turn_off()
+    assert session.calls[-1] == ("POST", "http://192.0.2.90:8765/led", {"dirty_tank": 0})
+
+    # Unknown effect raises ServiceValidationError without calling the device.
+    calls_before = len(session.calls)
+    with pytest.raises(ServiceValidationError):
+        await clean_ent.async_turn_on(**{ATTR_EFFECT: "Rainbow"})
+    assert len(session.calls) == calls_before

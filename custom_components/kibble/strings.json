@@ -175,6 +175,12 @@
     "light": {
       "status_light": {
         "name": "Status light"
+      },
+      "fountain_clean_tank_light": {
+        "name": "Clean tank red light"
+      },
+      "fountain_waste_tank_light": {
+        "name": "Waste tank red light"
       }
     },
     "media_player": {
@@ -488,12 +494,6 @@
       },
       "fountain_auto_refill": {
         "name": "Auto refill"
-      },
-      "fountain_clean_tank_light": {
-        "name": "Clean tank red light"
-      },
-      "fountain_waste_tank_light": {
-        "name": "Waste tank red light"
       },
       "fountain_do_not_disturb": {
         "name": "Do-not-disturb"
@@ -972,6 +972,9 @@
     },
     "feed_button_zero_amount": {
       "message": "This feed button's own amount is set to 0 portions, so there's nothing to dispense."
+    },
+    "unknown_light_effect": {
+      "message": "Unknown tank light effect \"{effect}\". Choose one of: {effects}."
     }
   },
   "issues": {
