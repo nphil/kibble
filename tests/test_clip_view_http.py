@@ -29,7 +29,7 @@ from homeassistant.components.http import KEY_AUTHENTICATED, KEY_HASS
 from homeassistant.config_entries import ConfigEntryState
 
 from kibble import views as views_module
-from kibble.const import CONF_SCRYPTED_CLIPS_URL, DOMAIN
+from kibble.const import CONF_SCRYPTED_CLIPS_URL, CONF_SCRYPTED_DEVICE_ID, DOMAIN
 from kibble.views import KibbleClipView
 
 ENTRY_ID = "e1"
@@ -92,8 +92,11 @@ class _FakeStore:
     """Resolves exactly `LINKED_UID` to one clip; every other uid is unlinked -- the view's own
     `resolve_event_clip` gate against serving an arbitrary id (no SSRF)."""
 
-    def __init__(self, clip_id: str = "1758812345678_1758812400123_0001000000.mp4") -> None:
+    def __init__(
+        self, clip_id: str = "1758812345678_1758812400123_0001000000.mp4", media_dir=None
+    ) -> None:
         self._clip_id = clip_id
+        self.media_dir = media_dir
         self.cleared: list[str] = []
 
     async def async_resolve_event_clip(self, uid: str) -> dict[str, object] | None:
@@ -106,12 +109,23 @@ class _FakeStore:
 
 
 @asynccontextmanager
-async def _running_view(monkeypatch: pytest.MonkeyPatch, store: _FakeStore, *, clips_url: str | None):
+async def _running_view(
+    monkeypatch: pytest.MonkeyPatch,
+    store: _FakeStore,
+    *,
+    clips_url: str | None,
+    device_id: str | None = None,
+):
     """Wires a real `KibbleClipView` onto a real aiohttp router. `clips_url=None` reproduces
     the feature-off configuration (empty option); anything else is the configured Scrypted
     origin the view should proxy against."""
+    opts: dict[str, object] = {}
+    if clips_url is not None:
+        opts[CONF_SCRYPTED_CLIPS_URL] = clips_url
+    if device_id is not None:
+        opts[CONF_SCRYPTED_DEVICE_ID] = device_id
     coordinator = SimpleNamespace(
-        entry=SimpleNamespace(options={CONF_SCRYPTED_CLIPS_URL: clips_url} if clips_url is not None else {}),
+        entry=SimpleNamespace(options=opts),
         store=store,
     )
     entry = SimpleNamespace(domain=DOMAIN, state=ConfigEntryState.LOADED, runtime_data=coordinator)
@@ -223,3 +237,55 @@ async def test_an_unreachable_upstream_404s_without_raising(
     async with _running_view(monkeypatch, store, clips_url="http://127.0.0.1:1") as ha:
         resp = await ha.get(f"/api/kibble/{ENTRY_ID}/clip/{LINKED_UID}")
         assert resp.status == HTTPStatus.NOT_FOUND
+
+
+async def test_local_clip_served_without_scrypted_with_full_and_range_support(
+    monkeypatch: pytest.MonkeyPatch, tmp_path, socket_enabled: None
+) -> None:
+    clips_dir = tmp_path / "clips"
+    clips_dir.mkdir(parents=True)
+    (clips_dir / "local_meal.mp4").write_bytes(CLIP_BYTES)
+    store = _FakeStore(clip_id="local:clips/local_meal.mp4", media_dir=tmp_path)
+
+    async with _running_view(monkeypatch, store, clips_url=None) as ha:
+        resp = await ha.get(f"/api/kibble/{ENTRY_ID}/clip/{LINKED_UID}")
+        assert resp.status == HTTPStatus.OK
+        assert await resp.read() == CLIP_BYTES
+        assert resp.headers["Content-Type"] == "video/mp4"
+        assert resp.headers["Accept-Ranges"] == "bytes"
+        assert resp.headers["Content-Length"] == str(len(CLIP_BYTES))
+
+        ranged = await ha.get(
+            f"/api/kibble/{ENTRY_ID}/clip/{LINKED_UID}", headers={"Range": "bytes=5-10"}
+        )
+        assert ranged.status == HTTPStatus.PARTIAL_CONTENT
+        assert await ranged.read() == CLIP_BYTES[5:11]
+        assert ranged.headers["Content-Range"] == f"bytes 5-10/{len(CLIP_BYTES)}"
+        assert ranged.headers["Content-Length"] == "6"
+
+        open_end = await ha.get(
+            f"/api/kibble/{ENTRY_ID}/clip/{LINKED_UID}", headers={"Range": "bytes=20-"}
+        )
+        assert open_end.status == HTTPStatus.PARTIAL_CONTENT
+        assert await open_end.read() == CLIP_BYTES[20:]
+
+        bad_range = await ha.get(
+            f"/api/kibble/{ENTRY_ID}/clip/{LINKED_UID}", headers={"Range": "bytes=999-1000"}
+        )
+        assert bad_range.status == HTTPStatus.REQUESTED_RANGE_NOT_SATISFIABLE
+
+
+async def test_local_clip_traversal_and_missing_file_rejected(
+    monkeypatch: pytest.MonkeyPatch, tmp_path, socket_enabled: None
+) -> None:
+    (tmp_path / "secret.mp4").write_bytes(CLIP_BYTES)
+    store_trav = _FakeStore(clip_id="local:clips/../secret.mp4", media_dir=tmp_path)
+    async with _running_view(monkeypatch, store_trav, clips_url=None) as ha:
+        resp = await ha.get(f"/api/kibble/{ENTRY_ID}/clip/{LINKED_UID}")
+        assert resp.status == HTTPStatus.NOT_FOUND
+
+    store_missing = _FakeStore(clip_id="local:clips/gone.mp4", media_dir=tmp_path)
+    async with _running_view(monkeypatch, store_missing, clips_url=None) as ha:
+        resp = await ha.get(f"/api/kibble/{ENTRY_ID}/clip/{LINKED_UID}")
+        assert resp.status == HTTPStatus.NOT_FOUND
+    assert store_missing.cleared == [LINKED_UID]

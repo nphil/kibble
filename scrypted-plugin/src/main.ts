@@ -35,6 +35,7 @@ const { systemManager } = sdk;
 
 const DEFAULTS: Record<string, string> = {
     feederHost: '192.168.1.85', // moved networks once already -- this is why it's a setting, not a constant
+    hostOverrides: '',
     feederHttpPort: '8765',
     feederRtspPort: '8554',
     feederRtspPath: 'sub',
@@ -47,8 +48,15 @@ const SETTING_DEFS: Setting[] = [
     {
         key: 'feederHost',
         title: 'Feeder host',
-        description: 'LAN IP of the Kibble agent (kibbled) running on the feeder itself.',
+        description: 'Default LAN IP of the Kibble agent (librefeedd) when no per-camera override matches.',
         type: 'string',
+    },
+    {
+        key: 'hostOverrides',
+        title: 'Per-camera host overrides',
+        description: 'Optional one-per-line `deviceId=ip` overrides for additional Kibble cameras (for example a fountain).',
+        type: 'string',
+        multiple: false,
     },
     {
         key: 'feederHttpPort',
@@ -110,11 +118,12 @@ class KibbleFeederPlugin extends ScryptedDeviceBase implements MixinProvider, Se
     async putSetting(key: string, value: SettingValue): Promise<void> {
         if (key === RECORD_TEST_CLIP_KEY) {
             const cameras = [...this.cameras.values()];
-            if (cameras.length !== 1) {
-                this.console.error(`kibble: "Record test clip" expected exactly one attached feeder camera, found ${cameras.length}`);
+            if (cameras.length === 0) {
+                this.console.error('kibble: "Record test clip" found no attached Kibble cameras');
                 return;
             }
-            await cameras[0].recordTestClip().catch(e => this.console.error('kibble: recordTestClip failed:', e));
+            for (const cam of cameras)
+                await cam.recordTestClip().catch(e => this.console.error('kibble: recordTestClip failed:', e));
             return;
         }
         if (value === null || value === undefined)
@@ -134,7 +143,7 @@ class KibbleFeederPlugin extends ScryptedDeviceBase implements MixinProvider, Se
     ): Promise<KibbleFeederMixin> {
         return new KibbleFeederMixin(
             { mixinDevice, mixinDeviceInterfaces, mixinDeviceState, mixinProviderNativeId: this.nativeId },
-            () => this.getConfig(),
+            (cameraId: string) => this.getConfig(cameraId),
             this,
         );
     }
@@ -161,13 +170,26 @@ class KibbleFeederPlugin extends ScryptedDeviceBase implements MixinProvider, Se
         }
 
         try {
+            const requestedId = url.searchParams.get('deviceId')?.trim() || undefined;
             const cameraIds = [...this.cameras.keys()];
-            if (cameraIds.length !== 1) {
-                this.console.error(`kibble: clips endpoint expected exactly one camera with the Kibble mixin attached, found ${cameraIds.length}: ${JSON.stringify(cameraIds)}`);
-                response.send(
-                    `kibble: expected exactly one feeder camera attached, found ${cameraIds.length}`,
-                    { code: 500 },
-                );
+            let targetId: string | undefined;
+            if (requestedId) {
+                if (!this.cameras.has(requestedId)) {
+                    response.send(
+                        `kibble: camera ${requestedId} does not have the Kibble mixin attached (attached: ${JSON.stringify(cameraIds)})`,
+                        { code: 404 },
+                    );
+                    return;
+                }
+                targetId = requestedId;
+            } else if (cameraIds.length === 1) {
+                targetId = cameraIds[0];
+            } else if (cameraIds.length > 1) {
+                const defaultHost = this.storage.getItem('feederHost') ?? DEFAULTS.feederHost;
+                targetId = cameraIds.find(id => this.getConfig(id).host === defaultHost) ?? cameraIds[0];
+            } else {
+                this.console.error('kibble: clips endpoint found no attached Kibble cameras');
+                response.send('kibble: no feeder camera attached', { code: 500 });
                 return;
             }
 
@@ -180,7 +202,7 @@ class KibbleFeederPlugin extends ScryptedDeviceBase implements MixinProvider, Se
                 return;
             }
 
-            const camera = systemManager.getDeviceById<VideoClips>(cameraIds[0]);
+            const camera = systemManager.getDeviceById<VideoClips>(targetId);
             const clips = await camera.getVideoClips({ startTime, endTime });
             const body = clips.map(clip => ({
                 videoId: clip.videoId,
@@ -197,10 +219,30 @@ class KibbleFeederPlugin extends ScryptedDeviceBase implements MixinProvider, Se
         }
     }
 
-    private getConfig(): FeederConfig {
+    private parseHostOverrides(): Map<string, string> {
+        const out = new Map<string, string>();
+        const raw = this.storage.getItem('hostOverrides') ?? '';
+        for (const line of raw.split(/[\r\n,]+/)) {
+            const trimmed = line.trim();
+            if (!trimmed || trimmed.startsWith('#'))
+                continue;
+            const eq = trimmed.indexOf('=');
+            if (eq <= 0)
+                continue;
+            const id = trimmed.slice(0, eq).trim();
+            const host = trimmed.slice(eq + 1).trim();
+            if (id && host)
+                out.set(id, host);
+        }
+        return out;
+    }
+
+    private getConfig(cameraId?: string): FeederConfig {
         const get = (key: string) => this.storage.getItem(key) ?? DEFAULTS[key];
+        const overrides = this.parseHostOverrides();
+        const host = (cameraId && overrides.get(cameraId)) || get('feederHost');
         return {
-            host: get('feederHost'),
+            host,
             httpPort: Number(get('feederHttpPort')),
             rtspPort: Number(get('feederRtspPort')),
             rtspPath: get('feederRtspPath'),

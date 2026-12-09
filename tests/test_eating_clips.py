@@ -19,12 +19,14 @@ from urllib.parse import parse_qs, urlparse
 
 import pytest
 
-from kibble.const import CONF_SCRYPTED_CLIPS_URL
+from kibble.const import CONF_SCRYPTED_CLIPS_URL, CONF_SCRYPTED_DEVICE_ID
 from kibble.eating_clips import (
     ClipCandidate,
     ClipLinker,
+    LocalClipRecorder,
     best_overlap_clip,
     clips_list_url,
+    is_local_clip_id,
     is_valid_video_id,
     parse_clip_candidates,
     videoclip_url,
@@ -289,3 +291,112 @@ async def test_async_cancel_cancels_a_still_sleeping_retry() -> None:
     assert "e1" in linker._pending
     await linker.async_cancel()
     assert linker._pending["e1"].cancelled()
+
+
+def test_local_clip_id_validation_and_custom_device_id_urls() -> None:
+    assert is_local_clip_id("local:clips/entry1-e42-1700000000.mp4") is True
+    assert is_valid_video_id("local:clips/entry1-e42-1700000000.mp4") is True
+    for bad in (
+        "local:clips/../secret.mp4",
+        "local:clips/sub/file.mp4",
+        "local:other/file.mp4",
+        "local:clips/file.mkv",
+        "local:clips/.hidden.mp4",
+    ):
+        assert is_local_clip_id(bad) is False
+        assert is_valid_video_id(bad) is False
+    # Scrypted clip list parser must never accept local: ids from upstream.
+    assert parse_clip_candidates(
+        [{"videoId": "local:clips/a.mp4", "startTime": 1000, "endTime": 2000}]
+    ) == []
+
+    # Custom Scrypted device ID
+    default_list = clips_list_url("http://scrypted.local:11080", 1000, 2000, device_id="240")
+    assert parse_qs(urlparse(default_list).query) == {"start": ["1000"], "end": ["2000"]}
+    custom_list = clips_list_url("http://scrypted.local:11080", 1000, 2000, device_id="315")
+    assert parse_qs(urlparse(custom_list).query) == {"start": ["1000"], "end": ["2000"], "deviceId": ["315"]}
+
+    custom_video = videoclip_url("http://scrypted.local:11080", "vid1", device_id="315")
+    assert json.loads(parse_qs(urlparse(custom_video).query)["params"][0]) == {
+        "deviceId": "315",
+        "filename": "vid1",
+    }
+
+
+async def test_local_clip_recorder_records_keeps_discards_and_enforces_single_active(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class _FakeStdin:
+        def __init__(self) -> None:
+            self.written = bytearray()
+            self.closed = False
+
+        def write(self, data: bytes) -> None:
+            self.written.extend(data)
+
+        async def drain(self) -> None:
+            return None
+
+        def close(self) -> None:
+            self.closed = True
+
+    class _FakeProc:
+        def __init__(self, out_path, payload: bytes) -> None:
+            self.returncode: int | None = None
+            self.stdin = _FakeStdin()
+            self._out_path = out_path
+            self._payload = payload
+            self.signals: list[int] = []
+
+        def send_signal(self, sig: int) -> None:
+            self.signals.append(sig)
+            self._out_path.write_bytes(self._payload)
+            self.returncode = 0
+
+        async def wait(self) -> int:
+            if self.returncode is None:
+                self.returncode = 0
+            return self.returncode
+
+        def terminate(self) -> None:
+            self.returncode = -15
+
+        def kill(self) -> None:
+            self.returncode = -9
+
+    payload_holder = {"bytes": b"\x00" * 16_000}
+    launched: list[tuple[str, ...]] = []
+
+    async def _fake_exec(*args, **kwargs):
+        launched.append(tuple(str(a) for a in args))
+        out_path = tmp_path / "clips" / str(args[-1]).split("/")[-1]
+        return _FakeProc(out_path, payload_holder["bytes"])
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", _fake_exec)
+
+    rec = LocalClipRecorder(None, tmp_path)
+    assert await rec.start_recording("e1-e10-100", "rtsp://feeder/sub") is True
+    assert rec.is_recording("e1-e10-100") is True
+    # Single active recording per device: second distinct uid is refused while active.
+    assert await rec.start_recording("e1-e11-101", "rtsp://feeder/sub") is False
+    assert len(launched) == 1
+
+    kept = await rec.finish_recording("e1-e10-100", keep=True)
+    assert kept is not None
+    clip_id, start_ms, end_ms = kept
+    assert clip_id == "local:clips/e1-e10-100.mp4"
+    assert end_ms > start_ms
+    assert (tmp_path / "clips" / "e1-e10-100.mp4").read_bytes() == payload_holder["bytes"]
+    assert rec.is_recording() is False
+
+    # Discarded visit deletes temp file and returns None.
+    assert await rec.start_recording("e1-e12-102", "rtsp://feeder/sub") is True
+    assert await rec.finish_recording("e1-e12-102", keep=False) is None
+    assert not (tmp_path / "clips" / "e1-e12-102.mp4").exists()
+    assert not (tmp_path / "clips" / ".e1-e12-102.tmp.mp4").exists()
+
+    # Undersized (<=10KB) kept clip is discarded.
+    payload_holder["bytes"] = b"tiny"
+    assert await rec.start_recording("e1-e13-103", "rtsp://feeder/sub") is True
+    assert await rec.finish_recording("e1-e13-103", keep=True) is None
+    assert not (tmp_path / "clips" / "e1-e13-103.mp4").exists()

@@ -154,6 +154,9 @@ def test_fountain_translations_present_and_synced() -> None:
             "fountain_turbo_flush",
             "fountain_drain",
             "fountain_refill",
+            "fountain_deep_clean_start",
+            "fountain_deep_clean_confirm",
+            "fountain_deep_clean_stop",
             "fountain_reset_cube",
             "fountain_reset_lift",
             "fountain_reset_pump",
@@ -164,7 +167,8 @@ def test_fountain_translations_present_and_synced() -> None:
             "fountain_heater",
             "fountain_auto_flush",
             "fountain_auto_refill",
-            "fountain_light_assist",
+            "fountain_clean_tank_light",
+            "fountain_waste_tank_light",
             "fountain_do_not_disturb",
             "fountain_drink_detection",
         ],
@@ -181,3 +185,63 @@ def test_fountain_translations_present_and_synced() -> None:
             assert name and name[0].isupper(), f"{domain}.{key} name must be capitalized: {name!r}"
 
     assert "name" in strings["config"]["step"]["user"]["data"]
+    assert "fountain_light_assist" not in strings["entity"]["switch"]
+
+
+def test_fountain_deep_clean_state_and_entities() -> None:
+    from kibble.button import FOUNTAIN_BUTTONS
+    from kibble.sensor import FOUNTAIN_SENSORS
+    from kibble.switch import FOUNTAIN_CONFIG_SWITCHES, FOUNTAIN_LED_SWITCHES, KibbleFountainLedSwitch
+    from kibble.api import LedState
+
+    default_state = fountain.FountainState.from_raw({})
+    assert default_state.deep_clean_stage == "idle"
+    assert default_state.deep_clean_remaining_s == 0
+    assert not hasattr(default_state, "light_assist")
+
+    active_state = fountain.FountainState.from_raw(
+        {"deep_clean_stage": "soaking", "deep_clean_remaining_s": 245}
+    )
+    assert active_state.deep_clean_stage == "soaking"
+    assert active_state.deep_clean_remaining_s == 245
+
+    activity_desc = next(d for d in FOUNTAIN_SENSORS if d.key == "fountain_activity")
+    assert activity_desc.attributes is not None
+    assert activity_desc.attributes(active_state) == {
+        "deep_clean_stage": "soaking",
+        "deep_clean_remaining_s": 245,
+    }
+
+    btn_actions = {d.key: d.action for d in FOUNTAIN_BUTTONS}
+    assert btn_actions["fountain_deep_clean_start"] == "deep_clean_start"
+    assert btn_actions["fountain_deep_clean_confirm"] == "deep_clean_confirm"
+    assert btn_actions["fountain_deep_clean_stop"] == "deep_clean_stop"
+
+    assert all(d.key != "fountain_light_assist" for d in FOUNTAIN_CONFIG_SWITCHES)
+    led_keys = {d.key: d for d in FOUNTAIN_LED_SWITCHES}
+    assert set(led_keys) == {"fountain_clean_tank_light", "fountain_waste_tank_light"}
+    for desc in led_keys.values():
+        assert desc.entity_category is None
+        assert desc.entity_registry_enabled_default is True
+
+    led = LedState.from_json({"white": "auto", "green": 0, "camera": "auto", "clean_tank": 3, "dirty_tank": 0})
+    assert led.clean_tank == 3
+    assert led.dirty_tank == 0
+
+    from types import SimpleNamespace
+
+    clean_ent = object.__new__(KibbleFountainLedSwitch)
+    clean_ent.entity_description = led_keys["fountain_clean_tank_light"]
+    clean_ent.coordinator = SimpleNamespace(last_update_success=True, data=SimpleNamespace(led=led))
+    assert clean_ent.is_on is True
+
+    waste_ent = object.__new__(KibbleFountainLedSwitch)
+    waste_ent.entity_description = led_keys["fountain_waste_tank_light"]
+    waste_ent.coordinator = SimpleNamespace(last_update_success=True, data=SimpleNamespace(led=led))
+    assert waste_ent.is_on is False
+
+    led_str = LedState.from_json({"clean_tank": "on", "dirty_tank": "3"})
+    clean_ent.coordinator = SimpleNamespace(last_update_success=True, data=SimpleNamespace(led=led_str))
+    waste_ent.coordinator = SimpleNamespace(last_update_success=True, data=SimpleNamespace(led=led_str))
+    assert clean_ent.is_on is True
+    assert waste_ent.is_on is True

@@ -23,17 +23,20 @@ import asyncio
 import contextlib
 import json
 import logging
+import os
 import re
+import signal
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 
 from aiohttp import ClientError, ClientTimeout
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
-from .const import CONF_SCRYPTED_CLIPS_URL
+from .const import CONF_SCRYPTED_CLIPS_URL, CONF_SCRYPTED_DEVICE_ID
 
 if TYPE_CHECKING:
     from homeassistant.config_entries import ConfigEntry
@@ -63,13 +66,22 @@ SCRYPTED_DEVICE_ID = "240"
 # against ever handing an attacker-chosen string to the recorder's own webhook (no SSRF, no
 # path traversal -- the pattern has no `.` or `/` anywhere a real match could hide one).
 VIDEO_ID_RE = re.compile(r"^\d{13}_\d{13}_[01]{10}$")
+LOCAL_CLIP_ID_RE = re.compile(r"^local:clips/[A-Za-z0-9_-]+\.mp4$")
+_SAFE_CLIP_UID_RE = re.compile(r"[^A-Za-z0-9_-]+")
+LOCAL_CLIP_MAX_DURATION_S = 180
+LOCAL_CLIP_MIN_BYTES = 10 * 1024
+
+
+def is_local_clip_id(clip_id: str) -> bool:
+    """Whether `clip_id` is a safe locally recorded clip id (`local:clips/<safe>.mp4`)."""
+    return bool(LOCAL_CLIP_ID_RE.match(clip_id))
 
 
 def is_valid_video_id(video_id: str) -> bool:
-    """Whether `video_id` is safe to hand to the recorder's `videoclip` webhook at all --
-    `ClipLinker`'s and `views.KibbleClipView`'s only gate against ever forwarding something
-    that is not actually one of the recorder's own filenames."""
-    return bool(VIDEO_ID_RE.match(video_id))
+    """Whether `video_id` is safe to hand to the recorder's `videoclip` webhook or resolves
+    to a safe local clip id -- `ClipLinker`'s and `views.KibbleClipView`'s gate against ever
+    forwarding or serving an arbitrary path."""
+    return bool(VIDEO_ID_RE.match(video_id) or LOCAL_CLIP_ID_RE.match(video_id))
 
 
 @dataclass(frozen=True, slots=True)
@@ -95,7 +107,7 @@ def parse_clip_candidates(payload: Any) -> list[ClipCandidate]:
         if not isinstance(item, dict):
             continue
         video_id = item.get("videoId")
-        if not isinstance(video_id, str) or not is_valid_video_id(video_id):
+        if not isinstance(video_id, str) or not VIDEO_ID_RE.match(video_id):
             continue
         try:
             start_ms = int(item.get("startTime"))
@@ -144,18 +156,27 @@ def _strip_trailing_slash(base_url: str) -> str:
     return base_url[:-1] if base_url.endswith("/") else base_url
 
 
-def clips_list_url(base_url: str, start_ms: int, end_ms: int) -> str:
+def clips_list_url(
+    base_url: str, start_ms: int, end_ms: int, device_id: str | None = None
+) -> str:
     """The `@nphil/kibble-scrypted` clips-list endpoint for one time window, in ms."""
     base = _strip_trailing_slash(base_url)
-    return f"{base}/endpoint/@nphil/kibble-scrypted/public/clips?start={start_ms}&end={end_ms}"
+    url = f"{base}/endpoint/@nphil/kibble-scrypted/public/clips?start={start_ms}&end={end_ms}"
+    dev = (device_id or "").strip()
+    if dev and dev != SCRYPTED_DEVICE_ID:
+        url += f"&deviceId={quote(dev, safe='')}"
+    return url
 
 
-def videoclip_url(base_url: str, video_id: str) -> str:
+def videoclip_url(
+    base_url: str, video_id: str, device_id: str = SCRYPTED_DEVICE_ID
+) -> str:
     """The recorder's own `videoclip` webhook for one already-validated `video_id`. Never call
     this with a `video_id` that has not passed `is_valid_video_id` -- the params blob is the
     only thing standing between this and an arbitrary filename read on the recorder's host."""
     base = _strip_trailing_slash(base_url)
-    params = json.dumps({"deviceId": SCRYPTED_DEVICE_ID, "filename": video_id})
+    dev = (device_id or "").strip() or SCRYPTED_DEVICE_ID
+    params = json.dumps({"deviceId": dev, "filename": video_id})
     return f"{base}/endpoint/@apocaliss92/scrypted-events-recorder/public/videoclip?params={quote(params)}"
 
 
@@ -203,6 +224,7 @@ class ClipLinker:
         self._store = store
         self._retry_delays_s = tuple(retry_delays_s)
         self._base_url = _strip_trailing_slash((entry.options.get(CONF_SCRYPTED_CLIPS_URL) or "").strip())
+        self._device_id = (entry.options.get(CONF_SCRYPTED_DEVICE_ID) or "").strip() or SCRYPTED_DEVICE_ID
         self._pending: dict[str, asyncio.Task[None]] = {}
 
     @property
@@ -257,7 +279,10 @@ class ClipLinker:
 
     async def _fetch_candidates(self, session_start_ms: int, session_end_ms: int) -> list[ClipCandidate]:
         url = clips_list_url(
-            self._base_url, session_start_ms - QUERY_PAD_BEFORE_MS, session_end_ms + QUERY_PAD_AFTER_MS
+            self._base_url,
+            session_start_ms - QUERY_PAD_BEFORE_MS,
+            session_end_ms + QUERY_PAD_AFTER_MS,
+            device_id=self._device_id,
         )
         session = async_get_clientsession(self._hass)
         async with session.get(url, timeout=CLIP_LOOKUP_TIMEOUT) as resp:
@@ -285,3 +310,173 @@ class ClipLinker:
         for task in pending:
             with contextlib.suppress(asyncio.CancelledError):
                 await task
+
+
+@dataclass(slots=True)
+class _ActiveRecording:
+    uid: str
+    safe_uid: str
+    proc: asyncio.subprocess.Process
+    tmp_path: Path
+    start_ms: int
+
+
+def _ffmpeg_binary(hass: HomeAssistant | None) -> str:
+    if hass is not None:
+        try:
+            from homeassistant.components.ffmpeg import get_ffmpeg_manager
+
+            manager = get_ffmpeg_manager(hass)
+            if manager is not None and getattr(manager, "binary", None):
+                return str(manager.binary)
+        except Exception:  # noqa: BLE001
+            pass
+    return "ffmpeg"
+
+
+def _safe_clip_uid(uid: str) -> str:
+    safe = _SAFE_CLIP_UID_RE.sub("_", uid).strip("_")
+    return safe or "clip"
+
+
+class LocalClipRecorder:
+    """Fallback local RTSP MP4 recorder for installations without Scrypted.
+
+    Records at most one active RTSP stream per device using ffmpeg (`-c copy -movflags +faststart`,
+    capped at 180 s). On event close, gracefully stops ffmpeg so the MP4 moov atom finalizes,
+    atomically renames kept eat/drink clips (>10 KB) to `<media_root>/clips/<safe_uid>.mp4`, and
+    deletes discarded or undersized temp files.
+    """
+
+    def __init__(
+        self,
+        hass: HomeAssistant | None,
+        media_root: Path,
+        *,
+        max_duration_s: int = LOCAL_CLIP_MAX_DURATION_S,
+        min_bytes: int = LOCAL_CLIP_MIN_BYTES,
+        stop_timeout_s: float = 3.0,
+    ) -> None:
+        self._hass = hass
+        self._media_root = media_root
+        self._max_duration_s = max_duration_s
+        self._min_bytes = min_bytes
+        self._stop_timeout_s = stop_timeout_s
+        self._active: _ActiveRecording | None = None
+
+    @property
+    def active_uid(self) -> str | None:
+        return self._active.uid if self._active is not None else None
+
+    def is_recording(self, uid: str | None = None) -> bool:
+        if self._active is None:
+            return False
+        if uid is None:
+            return True
+        return self._active.uid == uid
+
+    async def start_recording(self, uid: str, rtsp_url: str) -> bool:
+        """Start recording `rtsp_url` for `uid` if no other event is currently recording."""
+        if not rtsp_url:
+            return False
+        if self._active is not None:
+            if self._active.uid == uid:
+                return True
+            if self._active.proc.returncode is None:
+                return False
+            # Previous recording already exited on its own without finish_recording; clean up.
+            with contextlib.suppress(OSError):
+                self._active.tmp_path.unlink()
+            self._active = None
+
+        clips_dir = self._media_root / "clips"
+        clips_dir.mkdir(parents=True, exist_ok=True)
+        safe_uid = _safe_clip_uid(uid)
+        tmp_path = clips_dir / f".{safe_uid}.tmp.mp4"
+        binary = _ffmpeg_binary(self._hass)
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                binary,
+                "-y",
+                "-rtsp_transport",
+                "tcp",
+                "-i",
+                rtsp_url,
+                "-t",
+                str(self._max_duration_s),
+                "-c",
+                "copy",
+                "-movflags",
+                "+faststart",
+                str(tmp_path),
+                stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.DEVNULL,
+            )
+        except OSError as err:
+            _LOGGER.debug("Local clip recorder failed to start ffmpeg for %s: %s", uid, err)
+            return False
+
+        self._active = _ActiveRecording(
+            uid=uid,
+            safe_uid=safe_uid,
+            proc=proc,
+            tmp_path=tmp_path,
+            start_ms=int(time.time() * 1000),
+        )
+        return True
+
+    async def finish_recording(self, uid: str, keep: bool) -> tuple[str, int, int] | None:
+        """Finalize the active recording for `uid`, keeping or deleting the MP4."""
+        if self._active is None or self._active.uid != uid:
+            return None
+        active = self._active
+        self._active = None
+
+        proc = active.proc
+        if proc.returncode is None:
+            if proc.stdin is not None:
+                with contextlib.suppress(OSError, RuntimeError):
+                    proc.stdin.write(b"q\n")
+                    await proc.stdin.drain()
+                    proc.stdin.close()
+            with contextlib.suppress(ProcessLookupError, OSError):
+                proc.send_signal(signal.SIGINT)
+            try:
+                await asyncio.wait_for(proc.wait(), timeout=self._stop_timeout_s)
+            except TimeoutError:
+                with contextlib.suppress(ProcessLookupError, OSError):
+                    proc.terminate()
+                try:
+                    await asyncio.wait_for(proc.wait(), timeout=1.5)
+                except TimeoutError:
+                    with contextlib.suppress(ProcessLookupError, OSError):
+                        proc.kill()
+                    with contextlib.suppress(Exception):
+                        await proc.wait()
+
+        end_ms = max(int(time.time() * 1000), active.start_ms + 1)
+        if keep and active.tmp_path.is_file():
+            try:
+                size = active.tmp_path.stat().st_size
+            except OSError:
+                size = 0
+            if size > self._min_bytes:
+                final_path = self._media_root / "clips" / f"{active.safe_uid}.mp4"
+                try:
+                    os.replace(active.tmp_path, final_path)
+                except OSError as err:
+                    _LOGGER.debug("Could not finalize local clip %s: %s", final_path, err)
+                    with contextlib.suppress(OSError):
+                        active.tmp_path.unlink()
+                    return None
+                return (f"local:clips/{active.safe_uid}.mp4", active.start_ms, end_ms)
+
+        with contextlib.suppress(OSError):
+            active.tmp_path.unlink()
+        return None
+
+    async def async_cancel(self) -> None:
+        """Stop any in-progress recording on unload without keeping partial files."""
+        if self._active is not None:
+            await self.finish_recording(self._active.uid, keep=False)

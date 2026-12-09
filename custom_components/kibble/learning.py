@@ -314,8 +314,14 @@ class LearningManager:
         if embeds is not None and embeds_before is not None:
             stages["coral_requests"] = embeds.since(embeds_before)
 
+        human_labeled = answers > state["answers_done"]
+        recheck_cutoff = (
+            self._retention_cutoff()
+            if human_labeled
+            else max(self._retention_cutoff(), int(time.time()) - 86_400)
+        )
         self._set_state(STATE_RECHECKING)
-        outcome = await engine.async_reclassify_unreviewed(self._retention_cutoff(), progress=self._on_progress)
+        outcome = await engine.async_reclassify_unreviewed(recheck_cutoff, progress=self._on_progress)
         lap("recheck_ms")
         counts = await store.async_training_counts_by_cat()
         try:

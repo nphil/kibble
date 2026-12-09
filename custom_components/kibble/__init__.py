@@ -99,7 +99,7 @@ from .coordinator import KibbleConfigEntry, KibbleCoordinator
 from .coral_client import CoralHubClient
 from .coral_identity import CoralRecognizer
 from .dino_identity import DINO_MODEL_ID, DinoRecognizer
-from .eating_clips import ClipLinker
+from .eating_clips import ClipLinker, LocalClipRecorder
 from .errors import (
     raise_agent_action_failed,
     raise_cue_cooldown,
@@ -464,6 +464,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: KibbleConfigEntry) -> bo
         dino_recognizer = DinoRecognizer(hass, store, CoralHubClient(hass, coralhub_url, coralhub_token))
     engine = IdentityEngine(hass, store, coral_recognizer, dino_recognizer)
     clip_linker = ClipLinker(hass, entry, store)
+    local_recorder = LocalClipRecorder(hass, store.media_dir)
     vision_judge = VisionJudge(
         hass,
         entry,
@@ -471,13 +472,23 @@ async def async_setup_entry(hass: HomeAssistant, entry: KibbleConfigEntry) -> bo
         base_url=_shared_option(hass, entry, CONF_VISION_JUDGE_URL),
         model=_shared_option(hass, entry, CONF_VISION_JUDGE_MODEL, DEFAULT_VISION_JUDGE_MODEL),
     )
-    ingestor = Ingestor(hass, entry.entry_id, client, store, engine, clip_linker, vision_judge)
+    ingestor = Ingestor(
+        hass,
+        entry.entry_id,
+        client,
+        store,
+        engine,
+        clip_linker,
+        vision_judge,
+        local_recorder=local_recorder,
+    )
     coordinator = KibbleCoordinator(hass, entry, client, store, engine, ingestor)
     ingestor.coordinator = coordinator
     vision_judge.coordinator = coordinator
     # The learning job (`learning.py`): the store tells it whenever the training gallery changes,
     # so a label never waits for -- or has to ask for -- a relearn. Also notifies sibling Kibble
-    # entries (e.g. Feeder <-> Founty) without bouncing back so both devices learn together.
+    # entries (e.g. Feeder <-> Founty) when human answers increase, without waking peers on
+    # every background auto-learn photo.
     learning = LearningManager(
         hass,
         entry.entry_id,
@@ -488,10 +499,17 @@ async def async_setup_entry(hass: HomeAssistant, entry: KibbleConfigEntry) -> bo
     )
     coordinator.learning = learning
 
+    last_notified_answers = 0
+
     def _on_gallery_changed(gen: int, answers: int) -> None:
+        nonlocal last_notified_answers
         learning.notify(gen, answers)
         if store.consume_peer_notify_suppressed():
+            last_notified_answers = max(last_notified_answers, answers)
             return
+        if answers <= last_notified_answers:
+            return
+        last_notified_answers = answers
         for peer in _peer_coordinators(hass, entry.entry_id):
             if peer.learning is not None:
                 hass.async_create_task(peer.store.async_touch_training_generation(notify_peers=False))
@@ -507,6 +525,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: KibbleConfigEntry) -> bo
         dino_recognizer.on_progress = store.async_touch_training_generation
     entry.runtime_data = coordinator
     await coordinator.async_setup_store()
+    last_notified_answers = (await store.async_learning_state())["answers"]
     # Sync enrolled cats (names & coat descriptions) bidirectionally with any already-loaded
     # sibling Kibble entries so Feeder and Founty share the same household cat roster regardless
     # of config-entry boot order, and wake peers so they reclassify with the pooled gallery.
@@ -552,6 +571,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: KibbleConfigEntry) -> bo
         hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, coordinator.async_stop_push)
     )
     entry.async_on_unload(clip_linker.async_cancel)
+    entry.async_on_unload(local_recorder.async_cancel)
     entry.async_on_unload(vision_judge.async_cancel)
 
     startup = entry.async_create_background_task(

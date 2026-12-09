@@ -112,6 +112,24 @@ FOUNTAIN_BUTTONS: tuple[KibbleFountainButtonDescription, ...] = (
         action_label="Refill tray",
     ),
     KibbleFountainButtonDescription(
+        key="fountain_deep_clean_start",
+        translation_key="fountain_deep_clean_start",
+        action="deep_clean_start",
+        action_label="Start boiling water deep clean",
+    ),
+    KibbleFountainButtonDescription(
+        key="fountain_deep_clean_confirm",
+        translation_key="fountain_deep_clean_confirm",
+        action="deep_clean_confirm",
+        action_label="Confirm boiling water added",
+    ),
+    KibbleFountainButtonDescription(
+        key="fountain_deep_clean_stop",
+        translation_key="fountain_deep_clean_stop",
+        action="deep_clean_stop",
+        action_label="Stop deep clean",
+    ),
+    KibbleFountainButtonDescription(
         key="fountain_reset_cube",
         translation_key="fountain_reset_cube",
         action="cube_reset",

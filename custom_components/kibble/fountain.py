@@ -234,10 +234,11 @@ class FountainState:
     flush_intensity: str | None = None
     flush_interval_hours: int | None = None
     water_change_cycle_days: int | None = None
-    light_assist: bool | None = None
     do_not_disturb: bool | None = None
     drink_detection: bool | None = None
     dc_voltage_v: float | None = None
+    deep_clean_stage: str = "idle"
+    deep_clean_remaining_s: int = 0
 
     @classmethod
     def from_raw(
@@ -363,9 +364,6 @@ class FountainState:
             if "water_change_cycle_days" in raw
             else cfg.get("water_change_cycle_days", cfg.get("waterChangeCycle"))
         )
-        light_assist = _as_bool(
-            raw.get("light_assist") if "light_assist" in raw else cfg.get("light_assist", cfg.get("lightAssist"))
-        )
         do_not_disturb = _as_bool(
             raw.get("do_not_disturb")
             if "do_not_disturb" in raw
@@ -376,6 +374,13 @@ class FountainState:
             if "drink_detection" in raw
             else cfg.get("drink_detection", cfg.get("drinkDetection"))
         )
+        deep_clean_stage_raw = raw.get("deep_clean_stage")
+        deep_clean_stage = (
+            deep_clean_stage_raw.strip().lower()
+            if isinstance(deep_clean_stage_raw, str) and deep_clean_stage_raw.strip()
+            else "idle"
+        )
+        deep_clean_remaining_s = max(0, _as_int(raw.get("deep_clean_remaining_s")) or 0)
 
         return cls(
             clean_level=clean_level,
@@ -403,8 +408,9 @@ class FountainState:
             flush_intensity=_parse_flush_intensity(raw, cfg),
             flush_interval_hours=flush_interval_hours,
             water_change_cycle_days=water_change_cycle_days,
-            light_assist=light_assist,
             do_not_disturb=do_not_disturb,
             drink_detection=drink_detection,
             dc_voltage_v=dc_voltage_v,
+            deep_clean_stage=deep_clean_stage,
+            deep_clean_remaining_s=deep_clean_remaining_s,
         )

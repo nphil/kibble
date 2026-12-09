@@ -396,26 +396,47 @@ class StackState:
         )
 
 
+def _parse_led_channel(value: Any, default: str | int = "auto") -> str | int:
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return int(value)
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str):
+        stripped = value.strip()
+        if not stripped or stripped == "auto":
+            return "auto"
+        try:
+            return int(stripped)
+        except ValueError:
+            return stripped
+    return default
+
+
 @dataclass(frozen=True, slots=True)
 class LedState:
     """The feeder's status LED, as reported by `GET /led` (LibreFeed-only -- the vendor stack
     doesn't serve this route; see `_request`'s `not_found_is_missing`). `white` is either the
     device's own automatic policy (`"auto"`) or a forced override: `0` off, `1` on, `2` blink,
     `3` fast blink. `green` is the second LED element, plain on/off. `camera` is the front
-    camera-indicator LED: `"auto"` (on while a stream is being watched) or forced `0`/`1`."""
+    camera-indicator LED: `"auto"` (on while a stream is being watched) or forced `0`/`1`.
+    On W7H fountains, `clean_tank` and `dirty_tank` carry the two red tank indicator LEDs."""
 
     white: str | int
     green: int
     camera: str | int
+    clean_tank: str | int = "auto"
+    dirty_tank: str | int = "auto"
 
     @classmethod
     def from_json(cls, data: dict[str, Any]) -> LedState:
-        white = data.get("white", "auto")
-        camera = data.get("camera", "auto")
         return cls(
-            white=white if white == "auto" else int(white),
+            white=_parse_led_channel(data.get("white", "auto")),
             green=int(data.get("green") or 0),
-            camera=camera if camera == "auto" else int(camera),
+            camera=_parse_led_channel(data.get("camera", "auto")),
+            clean_tank=_parse_led_channel(data.get("clean_tank", "auto")),
+            dirty_tank=_parse_led_channel(data.get("dirty_tank", "auto")),
         )
 
 
@@ -1001,6 +1022,10 @@ class KibbleClient:
         if camera is not None:
             payload["camera"] = camera
         return LedState.from_json(await self._request("POST", "/led", payload))
+
+    async def set_fountain_led(self, led: str, mode: int | str) -> LedState:
+        """Write one fountain tank indicator LED (`clean_tank` or `dirty_tank`) via `POST /led`."""
+        return LedState.from_json(await self._request("POST", "/led", {led: mode}))
 
     async def beep(self, *, count: int = 2, on_ms: int = 100, off_ms: int = 100) -> dict:
         """`POST /beep`: plays `count` MCU buzzer beeps of `on_ms` each with `off_ms` gaps
