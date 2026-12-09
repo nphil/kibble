@@ -100,6 +100,23 @@ def test_fountain_state_detects_all_activities_and_interlocks() -> None:
     assert drinking.drinking is True
 
 
+def test_fountain_state_drained_tray_does_not_report_clean_tank_empty() -> None:
+    """When the drinking tray drains during a flush, water_lvl_min/low/high all drop to 0
+    while hall[0]/hall[1] (the 5 L clean tank floats) remain 1."""
+    drained_tray = fountain.FountainState.from_raw(
+        {
+            "mcu": {
+                "hall": [1, 1, 1, 1, 1, 1, 0, 0, 1, 1],
+                "water_lvl_min": 0,
+                "water_lvl_low": 0,
+                "water_lvl_high": 0,
+            }
+        }
+    )
+    assert drained_tray.clean_level == "full"
+    assert drained_tray.clean_tank_installed is True
+
+
 def test_fountain_state_empty_clean_tank_and_optional_heater() -> None:
     raw = {
         "mcu": {

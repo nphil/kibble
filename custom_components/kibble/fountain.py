@@ -123,22 +123,19 @@ def _parse_clean_level(raw: dict[str, Any], mcu: dict[str, Any]) -> str | None:
             return norm
         if norm in ("good", "normal"):
             return "ok"
+    # On W7H, `hall[0]` (CLEAN_BUKET_WATER_LVL_H) & `hall[1]` (CLEAN_BUKET_WATER_LVL_L) are
+    # the 5 L clean water tank floats. `water_lvl_min`/`water_lvl_low`/`water_lvl_high` are
+    # the drinking tray's capacitive sensors (they go to 0 every time the tray drains!).
     hall = mcu.get("hall")
-    lvl_high = _as_int(mcu.get("water_lvl_high"))
-    lvl_low = _as_int(mcu.get("water_lvl_low"))
-    lvl_min = _as_int(mcu.get("water_lvl_min"))
-    if lvl_high is None:
-        lvl_high = _hall_at(hall, 0)
-    if lvl_low is None:
-        lvl_low = _hall_at(hall, 1)
-
-    if lvl_high is None and lvl_low is None and lvl_min is None:
+    clean_high = _hall_at(hall, 0)
+    clean_low = _hall_at(hall, 1)
+    if clean_high is None and clean_low is None:
         return None
-    if lvl_min == 0:
+    if clean_low == 0:
         return "empty"
-    if lvl_high == 1:
+    if clean_high == 1:
         return "full"
-    if lvl_low == 1:
+    if clean_low == 1:
         return "ok"
     return "low"
 
@@ -239,6 +236,7 @@ class FountainState:
     dc_voltage_v: float | None = None
     deep_clean_stage: str = "idle"
     deep_clean_remaining_s: int = 0
+    waste_flushes: int | None = None
 
     @classmethod
     def from_raw(
@@ -413,4 +411,5 @@ class FountainState:
             dc_voltage_v=dc_voltage_v,
             deep_clean_stage=deep_clean_stage,
             deep_clean_remaining_s=deep_clean_remaining_s,
+            waste_flushes=_as_int(raw.get("waste_flushes")),
         )
