@@ -18,8 +18,10 @@ fetched crop forever.
 from __future__ import annotations
 
 import logging
+import re
 import uuid
 from http import HTTPStatus
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from aiohttp import ClientError, ClientResponse, ClientTimeout, web
@@ -29,8 +31,8 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from . import identity, media_processing
-from .const import CONF_SCRYPTED_CLIPS_URL, DOMAIN
-from .eating_clips import videoclip_url
+from .const import CONF_SCRYPTED_CLIPS_URL, CONF_SCRYPTED_DEVICE_ID, DOMAIN
+from .eating_clips import SCRYPTED_DEVICE_ID, is_local_clip_id, videoclip_url
 from .store import FREE_DISK_FLOOR_BYTES
 
 if TYPE_CHECKING:
@@ -259,43 +261,145 @@ def _clip_response_headers(upstream: ClientResponse) -> dict[str, str]:
     return headers
 
 
+_RANGE_RE = re.compile(r"^bytes=(\d*)-(\d*)$")
+
+
+def _parse_byte_range(header: str, total: int) -> tuple[int, int] | None:
+    """Parses a single HTTP `Range: bytes=...` header into an inclusive `(start, end)` pair,
+    or `None` if malformed or unsatisfiable for a file of `total` bytes."""
+    match = _RANGE_RE.match(header.strip())
+    if match is None or total <= 0:
+        return None
+    start_s, end_s = match.groups()
+    if not start_s and not end_s:
+        return None
+    if not start_s:
+        suffix = int(end_s)
+        if suffix <= 0:
+            return None
+        start = max(0, total - suffix)
+        end = total - 1
+    else:
+        start = int(start_s)
+        end = int(end_s) if end_s else total - 1
+    if start >= total or end < start:
+        return None
+    return start, min(end, total - 1)
+
+
+def _read_file_slice(path: Path, start: int, length: int) -> bytes:
+    with path.open("rb") as fh:
+        fh.seek(start)
+        return fh.read(length)
+
+
+async def _run_io(hass: HomeAssistant, fn, *args):
+    executor = getattr(hass, "async_add_executor_job", None)
+    if executor is not None:
+        return await executor(fn, *args)
+    return fn(*args)
+
+
 class KibbleClipView(HomeAssistantView):
-    """`GET /api/kibble/{entry_id}/clip/{event_uid}` -- proxies the Scrypted Events Recorder
-    clip backing one eat session (`docs/39-eating-clips.md`), `Range` passthrough included, so
-    the card's `<video>` can seek without this view ever buffering a whole clip into memory.
+    """`GET /api/kibble/{entry_id}/clip/{event_uid}` -- serves either a locally recorded MP4
+    clip (`local:clips/<safe>.mp4`) or proxies the Scrypted Events Recorder clip backing one
+    eat/drink session (`docs/39-eating-clips.md`), `Range` support included, so the card's
+    `<video>` can seek cleanly.
 
-    Only ever serves an event `eating_clips.ClipLinker` itself already linked: `store.
-    resolve_event_clip` is the only thing that decides whether `event_uid` names anything real,
-    never the route match alone (mirrors `KibbleMediaView`'s own asset-id safety note) -- an
-    unknown or never-linked uid 404s before a single byte is requested from Scrypted, so this
-    can never be used to reach an attacker-chosen filename on the recorder (no SSRF).
-
-    A 404 from THIS view can mean either of two different upstream facts: nothing was ever
-    linked (`resolve_event_clip` found nothing), or Scrypted no longer has the file at all
-    (`docs/39-eating-clips.md`'s "Findings" section: quota-based cleanup). The recorder's own
-    source answers the second case with a plain HTTP 400 (an uncaught `stat()` ENOENT falling
-    through to its generic webhook error handler), not a 404 -- so any non-2xx/206 upstream
-    status is treated here as "the clip is gone", never pattern-matched to one specific code.
-    That second case additionally clears the link (`store.clear_event_clip`) so a pruned clip
-    is never retried by the card forever.
+    Only ever serves an event already linked in the store: `store.resolve_event_clip` is the
+    only thing that decides whether `event_uid` names anything real, never the route match alone
+    -- an unknown or never-linked uid 404s immediately (no SSRF, no path traversal).
     """
 
     url = "/api/kibble/{entry_id}/clip/{event_uid}"
     name = "api:kibble:clip"
     requires_auth = True
 
+    async def _serve_local_clip(
+        self,
+        hass: HomeAssistant,
+        request: web.Request,
+        coordinator: KibbleCoordinator,
+        clip: dict[str, object],
+    ) -> web.StreamResponse:
+        clip_id = str(clip["clip_id"])
+        if not is_local_clip_id(clip_id):
+            return web.Response(status=HTTPStatus.NOT_FOUND)
+        media_dir = getattr(coordinator.store, "media_dir", None)
+        if media_dir is None:
+            return web.Response(status=HTTPStatus.NOT_FOUND)
+        clips_root = (Path(media_dir) / "clips").resolve()
+        rel = clip_id.removeprefix("local:")
+        target = (Path(media_dir) / rel).resolve()
+        if not target.is_relative_to(clips_root) or not target.is_file():
+            await coordinator.store.async_clear_event_clip(str(clip["owner_uid"]))
+            return web.Response(status=HTTPStatus.NOT_FOUND)
+        try:
+            total = (await _run_io(hass, target.stat)).st_size
+        except FileNotFoundError:
+            await coordinator.store.async_clear_event_clip(str(clip["owner_uid"]))
+            return web.Response(status=HTTPStatus.NOT_FOUND)
+
+        range_header = request.headers.get("Range")
+        if range_header:
+            parsed = _parse_byte_range(range_header, total)
+            if parsed is None:
+                return web.Response(
+                    status=HTTPStatus.REQUESTED_RANGE_NOT_SATISFIABLE,
+                    headers={"Content-Range": f"bytes */{total}", "Accept-Ranges": "bytes"},
+                )
+            start, end = parsed
+            length = end - start + 1
+            headers = {
+                "Content-Type": "video/mp4",
+                "Accept-Ranges": "bytes",
+                "Content-Range": f"bytes {start}-{end}/{total}",
+                "Content-Length": str(length),
+            }
+            status = HTTPStatus.PARTIAL_CONTENT
+        else:
+            start = 0
+            length = total
+            headers = {
+                "Content-Type": "video/mp4",
+                "Accept-Ranges": "bytes",
+                "Content-Length": str(total),
+            }
+            status = HTTPStatus.OK
+
+        response = web.StreamResponse(status=status, headers=headers)
+        await response.prepare(request)
+        remaining = length
+        offset = start
+        while remaining > 0:
+            to_read = min(_CLIP_CHUNK_BYTES, remaining)
+            chunk = await _run_io(hass, _read_file_slice, target, offset, to_read)
+            if not chunk:
+                break
+            await response.write(chunk)
+            offset += len(chunk)
+            remaining -= len(chunk)
+        await response.write_eof()
+        return response
+
     async def get(self, request: web.Request, entry_id: str, event_uid: str) -> web.StreamResponse:
         hass = request.app[KEY_HASS]
         coordinator = _resolve_coordinator(hass, entry_id)
         if coordinator is None:
             return web.Response(status=HTTPStatus.NOT_FOUND)
-        base_url = (coordinator.entry.options.get(CONF_SCRYPTED_CLIPS_URL) or "").strip()
-        if not base_url:
-            return web.Response(status=HTTPStatus.NOT_FOUND)
         clip = await coordinator.store.async_resolve_event_clip(event_uid)
         if clip is None:
             return web.Response(status=HTTPStatus.NOT_FOUND)
-        upstream_url = videoclip_url(base_url, clip["clip_id"])
+        clip_id = str(clip["clip_id"])
+        if clip_id.startswith("local:"):
+            return await self._serve_local_clip(hass, request, coordinator, clip)
+        base_url = (coordinator.entry.options.get(CONF_SCRYPTED_CLIPS_URL) or "").strip()
+        if not base_url:
+            return web.Response(status=HTTPStatus.NOT_FOUND)
+        device_id = (
+            coordinator.entry.options.get(CONF_SCRYPTED_DEVICE_ID) or ""
+        ).strip() or SCRYPTED_DEVICE_ID
+        upstream_url = videoclip_url(base_url, clip_id, device_id=device_id)
         headers = {}
         range_header = request.headers.get("Range")
         if range_header:

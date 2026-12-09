@@ -1525,9 +1525,16 @@ class KibbleCoordinator(DataUpdateCoordinator[KibbleData]):
 
     async def async_set_fountain_setting(self, key: str, value: Any) -> dict[str, Any]:
         """Update one fountain cycle/automation setting (`auto_flush`, `auto_refill`,
-        `flush_intensity`, `flush_interval_hours`, `water_change_cycle_days`, `light_assist`,
+        `flush_intensity`, `flush_interval_hours`, `water_change_cycle_days`,
         `do_not_disturb`, `drink_detection`)."""
         try:
             return await self.client.fountain_command("setting", {key: value})
         finally:
             await self.async_request_refresh()
+
+    async def async_set_fountain_led(self, led: str, on: bool) -> None:
+        """Manually toggle a fountain red tank indicator LED (`clean_tank` or `dirty_tank`)."""
+        updated = await self.client.set_fountain_led(led, 3 if on else 0)
+        if self.data is not None:
+            self.async_set_updated_data(replace(self.data, led=updated))
+        await self.async_request_refresh()

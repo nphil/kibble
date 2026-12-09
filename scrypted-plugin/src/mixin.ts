@@ -100,12 +100,12 @@ export class KibbleFeederMixin extends MixinDeviceBase<VideoCamera & Camera> imp
 
     constructor(
         options: MixinDeviceOptions<VideoCamera & Camera>,
-        private getConfig: () => FeederConfig,
+        private getConfig: (cameraId: string) => FeederConfig,
         private registry: CameraRegistry,
     ) {
         super(options);
         this.registry.registerCamera(this.id, this);
-        const config = this.getConfig();
+        const config = this.getConfig(this.id);
         this.feed = new KibbleDetectionFeed(
             config.host, config.httpPort,
             (snapshot, fresh) => this.onSnapshot(snapshot, fresh),
@@ -129,7 +129,7 @@ export class KibbleFeederMixin extends MixinDeviceBase<VideoCamera & Camera> imp
 
     async getObjectTypes(): Promise<ObjectDetectionTypes> {
         const classes = new Set(['cat_face', 'visit', 'eat', 'cat']);
-        if (this.getConfig().secondPassEnabled) {
+        if (this.getConfig(this.id).secondPassEnabled) {
             this.secondPassDetector ??= findSecondPassDetector();
             if (this.secondPassDetector) {
                 const model = await this.secondPassDetector.getDetectionModel().catch(() => undefined);
@@ -163,7 +163,7 @@ export class KibbleFeederMixin extends MixinDeviceBase<VideoCamera & Camera> imp
      * result -- see this file's header comment for why only handleEating may trigger the recorder. */
     private async handleOne(raw: RawDetection): Promise<void> {
         const detectionId = `kibble-${raw.seq}`;
-        const config = this.getConfig();
+        const config = this.getConfig(this.id);
 
         // The feeder's `face` is a cat's face; downstream consumers (the LumaShow TV bridge, HA)
         // read a bare "face" class as a person, so it is reported as `cat_face` instead.
@@ -193,7 +193,7 @@ export class KibbleFeederMixin extends MixinDeviceBase<VideoCamera & Camera> imp
      * (stable for its whole life, unlike `seq` -- see `types.ts`) for a detectionId in its own
      * `kibble-eat-` namespace, so it can never collide with `handleOne`'s per-seq one-shot ids. */
     private async handleEating(snapshot: RawDetection[]): Promise<void> {
-        const track = snapshot.find(d => d.open && (d.class === 'eat' || d.eat_start !== null));
+        const track = snapshot.find(d => d.open && (d.class === 'eat' || d.class === 'drink' || d.eat_start !== null));
         if (!track)
             return;
 
@@ -204,7 +204,7 @@ export class KibbleFeederMixin extends MixinDeviceBase<VideoCamera & Camera> imp
         }
 
         const detectionId = `kibble-eat-${track.event_id}`;
-        const config = this.getConfig();
+        const config = this.getConfig(this.id);
 
         if (sample.body) {
             const crop = await this.tryFetchCrop(config.host, config.httpPort, sample.body);

@@ -66,6 +66,7 @@ from kibble.websocket import (
     ws_vision_bowl,
     ws_vision_bowl_set,
     ws_vision_last,
+    ws_household_stats,
 )
 
 # --- shared fakes --------------------------------------------------------------------------
@@ -1397,3 +1398,163 @@ async def test_ws_calibration_falls_back_to_two_null_hoppers_when_never_polled()
     await ws_calibration.__wrapped__(hass, connection, {"id": 32, "entry_id": "e1"})
 
     connection.send_result.assert_called_once_with(32, {"hoppers": [None, None]})
+
+
+async def test_bowl_s_persisted_and_ws_household_stats_aggregates_feeder_and_fountain(tmp_path) -> None:
+    """`bowl_s` is persisted on events and exposed in timeline dicts, and `kibble/household/stats`
+    aggregates meals from feeders and hydration from fountains across all loaded entries."""
+    import asyncio
+    from homeassistant.util import dt as dt_util
+    from kibble.store import KibbleStore
+
+    loop = asyncio.get_running_loop()
+    hass_stub = SimpleNamespace(
+        loop=loop,
+        config=SimpleNamespace(path=lambda *parts: str(tmp_path.joinpath(*parts))),
+    )
+    feeder_store = KibbleStore(hass_stub, "feeder1")
+    fountain_store = KibbleStore(hass_stub, "fountain1")
+    await feeder_store.async_setup()
+    await fountain_store.async_setup()
+    try:
+        await feeder_store.async_add_cat("Kitty")
+        await feeder_store.async_add_cat("Mochi")
+        await fountain_store.async_add_cat("Kitty")
+        await fountain_store.async_add_cat("Mochi")
+
+        now_ts = int(dt_util.now().timestamp())
+        # Feeder: Kitty ate once with explicit bowl_s=42.5; Mochi currently eating with fallback span.
+        await feeder_store.async_upsert_event(
+            uid="feeder1-e1",
+            device_event_id=1,
+            kind="eat",
+            start=now_ts - 300,
+            end=now_ts - 200,
+            open_=False,
+            eat_start=now_ts - 290,
+            scene=None,
+            before=None,
+            after=None,
+            subjects=[{"sid": 1, "first": now_ts - 300, "last": now_ts - 200, "eat_start": now_ts - 290, "bowl_s": 42.5}],
+        )
+        await feeder_store.async_set_event_classification(
+            "feeder1-e1", cat="Kitty", identity_status="auto", confidence=1.0, per_sample_uids=(), per_sample=()
+        )
+
+        await feeder_store.async_upsert_event(
+            uid="feeder1-e2",
+            device_event_id=2,
+            kind="eat",
+            start=now_ts - 30,
+            end=None,
+            open_=True,
+            eat_start=now_ts - 25,
+            scene=None,
+            before=None,
+            after=None,
+        )
+        await feeder_store.async_set_event_classification(
+            "feeder1-e2", cat="Mochi", identity_status="auto", confidence=0.9, per_sample_uids=(), per_sample=()
+        )
+
+        # Verify bowl_s is surfaced in timeline dicts.
+        page = await feeder_store.async_timeline_page(limit=10, cursor=None)
+        by_uid = {item["uid"]: item for item in page["items"]}
+        assert by_uid["feeder1-e1"]["bowl_s"] == 42.5
+        assert by_uid["feeder1-e2"]["bowl_s"] is None
+
+        # Fountain: Kitty drank twice (bowl_s=40.0 -> 10ml, and short 4s drink -> min 2ml => 12ml total).
+        await fountain_store.async_upsert_event(
+            uid="fountain1-e1",
+            device_event_id=1,
+            kind="eat",
+            start=now_ts - 600,
+            end=now_ts - 500,
+            open_=False,
+            eat_start=now_ts - 590,
+            scene=None,
+            before=None,
+            after=None,
+            bowl_s=40.0,
+        )
+        await fountain_store.async_set_event_classification(
+            "fountain1-e1", cat="Kitty", identity_status="auto", confidence=1.0, per_sample_uids=(), per_sample=()
+        )
+
+        await fountain_store.async_upsert_event(
+            uid="fountain1-e2",
+            device_event_id=2,
+            kind="drink",
+            start=now_ts - 120,
+            end=now_ts - 116,
+            open_=False,
+            eat_start=now_ts - 120,
+            scene=None,
+            before=None,
+            after=None,
+            bowl_s=4.0,
+        )
+        await fountain_store.async_set_event_classification(
+            "fountain1-e2", cat="Kitty", identity_status="auto", confidence=0.95, per_sample_uids=(), per_sample=()
+        )
+
+        feeder_coord = SimpleNamespace(
+            data=SimpleNamespace(state=SimpleNamespace(is_fountain=False)),
+            store=feeder_store,
+            engine=SimpleNamespace(loo_accuracy=lambda name: 0.92 if name == "Kitty" else None),
+        )
+        fountain_coord = SimpleNamespace(
+            data=SimpleNamespace(state=SimpleNamespace(is_fountain=True)),
+            store=fountain_store,
+            engine=SimpleNamespace(loo_accuracy=lambda name: 0.88 if name == "Kitty" else 0.85),
+        )
+        unloaded_entry = SimpleNamespace(
+            entry_id="u1", domain=DOMAIN, state=ConfigEntryState.NOT_LOADED, runtime_data=None
+        )
+        entries = [
+            SimpleNamespace(entry_id="feeder1", domain=DOMAIN, state=ConfigEntryState.LOADED, runtime_data=feeder_coord),
+            SimpleNamespace(entry_id="fountain1", domain=DOMAIN, state=ConfigEntryState.LOADED, runtime_data=fountain_coord),
+            unloaded_entry,
+        ]
+        hass = SimpleNamespace(
+            config_entries=SimpleNamespace(async_entries=lambda domain: entries if domain == DOMAIN else [])
+        )
+        connection = _fake_connection()
+
+        await ws_household_stats.__wrapped__(
+            hass, connection, {"id": 99, "type": "kibble/household/stats", "daily_water_goal_ml": 100}
+        )
+
+        connection.send_error.assert_not_called()
+        connection.send_result.assert_called_once()
+        res_id, payload = connection.send_result.call_args.args
+        assert res_id == 99
+        assert payload["devices"] == {"feeders": 1, "fountains": 1}
+        assert [c["name"] for c in payload["cats"]] == ["Kitty", "Mochi"]
+
+        kitty, mochi = payload["cats"]
+        assert kitty["meals_today"] == 1
+        assert kitty["eat_s_today"] == 42.5
+        assert kitty["drinks_today"] == 2
+        assert kitty["drink_s_today"] == 44.0
+        assert kitty["water_ml_today"] == 12
+        assert kitty["hydration_pct"] == 12
+        assert kitty["last_meal"] == now_ts - 300
+        assert kitty["last_drink"] == now_ts - 120
+        assert kitty["eating_now"] is False
+        assert kitty["drinking_now"] is False
+        assert kitty["accuracy"] == 0.92
+
+        assert mochi["meals_today"] == 1
+        assert mochi["eat_s_today"] >= 29.0
+        assert mochi["eating_now"] is True
+        assert mochi["present"] is True
+        assert mochi["drinks_today"] == 0
+        assert mochi["water_ml_today"] == 0
+        assert mochi["hydration_pct"] == 0
+        assert mochi["accuracy"] == 0.85
+    finally:
+        await feeder_store.async_close()
+        await fountain_store.async_close()
+        feeder_store._executor.shutdown(wait=True)
+        fountain_store._executor.shutdown(wait=True)

@@ -29,6 +29,7 @@ from .const import (
     CONF_STREAM_URL,
     CONF_RETENTION_DAYS,
     CONF_SCRYPTED_CLIPS_URL,
+    CONF_SCRYPTED_DEVICE_ID,
     CONF_VISION_JUDGE_MODEL,
     CONF_VISION_JUDGE_URL,
     DEFAULT_FEEDER_NAME,
@@ -150,6 +151,7 @@ class KibbleOptionsFlow(OptionsFlowWithReload):
             address = (user_input.get(CONF_BLE_ADDRESS) or "").strip().upper()
             enable_schedule_writes = bool(user_input.get(CONF_ENABLE_SCHEDULE_WRITES, False))
             clips_url = (user_input.get(CONF_SCRYPTED_CLIPS_URL) or "").strip().rstrip("/")
+            scrypted_device_id = (user_input.get(CONF_SCRYPTED_DEVICE_ID) or "").strip()
             judge_url = (user_input.get(CONF_VISION_JUDGE_URL) or "").strip().rstrip("/")
             judge_model = (user_input.get(CONF_VISION_JUDGE_MODEL) or "").strip() or DEFAULT_VISION_JUDGE_MODEL
             coralhub_url = (user_input.get(CONF_CORALHUB_URL) or "").strip().rstrip("/")
@@ -176,7 +178,7 @@ class KibbleOptionsFlow(OptionsFlowWithReload):
                     step_id="init",
                     data_schema=self._schema(
                         url, stream_entity, address, enable_schedule_writes, retention_days,
-                        clips_url, judge_url, judge_model, coralhub_url, coralhub_token,
+                        clips_url, scrypted_device_id, judge_url, judge_model, coralhub_url, coralhub_token,
                     ),
                     errors=errors,
                 )
@@ -188,6 +190,7 @@ class KibbleOptionsFlow(OptionsFlowWithReload):
                     CONF_ENABLE_SCHEDULE_WRITES: enable_schedule_writes,
                     CONF_RETENTION_DAYS: retention_days,
                     CONF_SCRYPTED_CLIPS_URL: clips_url,
+                    CONF_SCRYPTED_DEVICE_ID: scrypted_device_id,
                     CONF_VISION_JUDGE_URL: judge_url,
                     CONF_VISION_JUDGE_MODEL: judge_model,
                     CONF_CORALHUB_URL: coralhub_url,
@@ -204,6 +207,7 @@ class KibbleOptionsFlow(OptionsFlowWithReload):
                 options.get(CONF_ENABLE_SCHEDULE_WRITES, False),
                 options.get(CONF_RETENTION_DAYS, DEFAULT_RETENTION_DAYS),
                 options.get(CONF_SCRYPTED_CLIPS_URL, ""),
+                options.get(CONF_SCRYPTED_DEVICE_ID, ""),
                 options.get(CONF_VISION_JUDGE_URL, ""),
                 options.get(CONF_VISION_JUDGE_MODEL, DEFAULT_VISION_JUDGE_MODEL),
                 options.get(CONF_CORALHUB_URL, ""),
@@ -219,6 +223,7 @@ class KibbleOptionsFlow(OptionsFlowWithReload):
         enable_schedule_writes: bool,
         retention_days: int,
         scrypted_clips_url: str,
+        scrypted_device_id: str,
         vision_judge_url: str,
         vision_judge_model: str,
         coralhub_url: str,
@@ -242,6 +247,7 @@ class KibbleOptionsFlow(OptionsFlowWithReload):
                 ): bool,
                 vol.Required(CONF_RETENTION_DAYS, default=retention_days): vol.In(RETENTION_OPTIONS),
                 vol.Optional(CONF_SCRYPTED_CLIPS_URL, default=scrypted_clips_url): str,
+                vol.Optional(CONF_SCRYPTED_DEVICE_ID, default=scrypted_device_id): str,
                 vol.Optional(CONF_VISION_JUDGE_URL, default=vision_judge_url): str,
                 vol.Optional(CONF_VISION_JUDGE_MODEL, default=vision_judge_model): str,
                 vol.Optional(CONF_CORALHUB_URL, default=coralhub_url): str,

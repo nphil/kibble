@@ -699,3 +699,32 @@ async def test_a_failing_snapshot_refresh_does_not_fail_the_pass(make_rig) -> No
     status = rig.manager.status()
     assert status["error"] is None and status["last"] is not None
     assert (await rig.store.async_learning_state())["done_gen"] >= 1
+
+
+async def test_human_label_rechecks_full_retention_while_autolearn_only_rechecks_24h(make_rig) -> None:
+    """New human labels still recheck the full retention window (`retention_cutoff`), while a
+    background generation bump with zero new human answers (auto-learn / peer sync) rebuilds
+    the model if needed and only rechecks unreviewed visits from the last 24 hours."""
+    rig = await make_rig()
+    uids = await rig.seed(2, 2)
+    await rig.start()
+
+    # (a) Human label -> full retention_cutoff (0 in Rig).
+    await rig.label(uids[0])
+    await rig.until_idle(passes=1)
+    assert rig.engine.rechecks == [0]
+    assert len(rig.engine.rebuilds) == 1
+
+    # (b) Background generation bump without new human answers -> rebuilds, rechecks only last 24h.
+    before = int(time.time())
+    await rig.store.async_touch_training_generation()
+    await rig.until_idle(passes=2)
+    assert len(rig.engine.rebuilds) == 2
+    assert len(rig.engine.rechecks) == 2
+    cutoff_24h = rig.engine.rechecks[1]
+    assert before - 86_405 <= cutoff_24h <= int(time.time()) - 86_395
+
+    # (c) Another human label -> back to full retention_cutoff (0).
+    await rig.label(uids[1])
+    await rig.until_idle(passes=3)
+    assert rig.engine.rechecks[2] == 0

@@ -59,6 +59,15 @@
       },
       "call_cats": {
         "default": "mdi:cat"
+      },
+      "fountain_deep_clean_start": {
+        "default": "mdi:kettle-steam"
+      },
+      "fountain_deep_clean_confirm": {
+        "default": "mdi:check-circle-outline"
+      },
+      "fountain_deep_clean_stop": {
+        "default": "mdi:stop-circle-outline"
       }
     },
     "image": {
@@ -315,6 +324,12 @@
         "state": {
           "off": "mdi:square-outline"
         }
+      },
+      "fountain_clean_tank_light": {
+        "default": "mdi:led-on"
+      },
+      "fountain_waste_tank_light": {
+        "default": "mdi:water-alert"
       }
     },
     "text": {

@@ -266,6 +266,10 @@ FOUNTAIN_SENSORS: tuple[KibbleFountainSensorDescription, ...] = (
         device_class=SensorDeviceClass.ENUM,
         options=list(FOUNTAIN_ACTIVITIES),
         value=lambda f: f.activity,
+        attributes=lambda f: {
+            "deep_clean_stage": f.deep_clean_stage,
+            "deep_clean_remaining_s": f.deep_clean_remaining_s,
+        },
     ),
     KibbleFountainSensorDescription(
         key="fountain_cube_days",

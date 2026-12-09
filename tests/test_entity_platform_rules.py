@@ -106,6 +106,8 @@ def _all_facts() -> list[EntityFact]:
         facts.append(_fact_from_description("switch", desc))
     for desc in switch.FOUNTAIN_CONFIG_SWITCHES:
         facts.append(_fact_from_description("switch", desc))
+    for desc in switch.FOUNTAIN_LED_SWITCHES:
+        facts.append(_fact_from_description("switch", desc))
     for desc in select.SETTING_SELECTS:
         facts.append(_fact_from_description("select", desc))
     for desc in number.AMOUNTS:

@@ -61,14 +61,15 @@ class KibbleEntity(CoordinatorEntity[KibbleCoordinator]):
         state = coordinator.data.state
         host = coordinator.entry.data[CONF_HOST]
         port = coordinator.entry.data[CONF_PORT]
-        default_name = DEFAULT_FOUNTAIN_NAME if state.is_fountain else DEFAULT_FEEDER_NAME
+        is_fountain = bool(getattr(state, "is_fountain", False))
+        default_name = DEFAULT_FOUNTAIN_NAME if is_fountain else DEFAULT_FEEDER_NAME
         entry_title = getattr(coordinator.entry, "title", None)
         device_name = entry_title.strip() if isinstance(entry_title, str) and entry_title.strip() else default_name
         self._attr_unique_id = f"{state.serial}_{key}"
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, state.serial)},
             manufacturer=MANUFACTURER,
-            model=MODEL_FOUNTAIN if state.is_fountain else MODEL,
+            model=MODEL_FOUNTAIN if is_fountain else MODEL,
             name=device_name,
             serial_number=state.serial,
             sw_version=state.firmware,

@@ -942,6 +942,120 @@ async def ws_calibration_action(
     connection.send_result(msg["id"], result)
 
 
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "kibble/household/stats",
+        vol.Optional("daily_water_goal_ml", default=200): vol.All(
+            vol.Coerce(int), vol.Range(min=50, max=1000)
+        ),
+    }
+)
+@websocket_api.async_response
+async def ws_household_stats(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Aggregated per-cat household meal + hydration stats across all loaded Kibble devices."""
+    daily_water_goal_ml: int = msg["daily_water_goal_ml"]
+    since = int(dt_util.start_of_local_day().timestamp())
+    n_feeders = 0
+    n_fountains = 0
+    merged: dict[str, dict[str, Any]] = {}
+
+    for entry in hass.config_entries.async_entries(DOMAIN):
+        if entry.state is not ConfigEntryState.LOADED:
+            continue
+        coordinator = getattr(entry, "runtime_data", None)
+        if coordinator is None or coordinator.data is None:
+            continue
+        is_fountain = bool(coordinator.data.state.is_fountain)
+        if is_fountain:
+            n_fountains += 1
+        else:
+            n_feeders += 1
+
+        entry_cats = await coordinator.store.async_daily_cat_stats(since)
+        for row in entry_cats:
+            name = row["name"]
+            acc = coordinator.engine.loo_accuracy(name) if getattr(coordinator, "engine", None) is not None else None
+            cat = merged.get(name)
+            if cat is None:
+                cat = {
+                    "name": name,
+                    "avatar": None,
+                    "_avatar_custom": False,
+                    "color": None,
+                    "present": False,
+                    "last_seen": None,
+                    "accuracy": None,
+                    "training_photos": 0,
+                    "drinks_today": 0,
+                    "drink_s_today": 0.0,
+                    "water_ml_today": 0,
+                    "hydration_pct": 0,
+                    "last_drink": None,
+                    "drinking_now": False,
+                    "meals_today": 0,
+                    "eat_s_today": 0.0,
+                    "last_meal": None,
+                    "eating_now": False,
+                }
+                merged[name] = cat
+
+            if row["color"] and not cat["color"]:
+                cat["color"] = row["color"]
+            if row["avatar"] and (
+                cat["avatar"] is None or (row["avatar_custom"] and not cat["_avatar_custom"])
+            ):
+                cat["avatar"] = row["avatar"]
+                cat["_avatar_custom"] = bool(row["avatar_custom"])
+            cat["present"] = cat["present"] or bool(row["present"])
+            if row["last_seen"] is not None:
+                cat["last_seen"] = (
+                    row["last_seen"]
+                    if cat["last_seen"] is None
+                    else max(cat["last_seen"], row["last_seen"])
+                )
+            if acc is not None:
+                cat["accuracy"] = acc if cat["accuracy"] is None else max(cat["accuracy"], acc)
+            cat["training_photos"] += int(row["training_photos"] or 0)
+
+            if is_fountain:
+                cat["drinks_today"] += int(row["active_count"] or 0)
+                cat["drink_s_today"] += float(row["active_s_today"] or 0.0)
+                cat["water_ml_today"] += int(row["water_ml_today"] or 0)
+                if row["last_active"] is not None:
+                    cat["last_drink"] = (
+                        row["last_active"]
+                        if cat["last_drink"] is None
+                        else max(cat["last_drink"], row["last_active"])
+                    )
+                cat["drinking_now"] = cat["drinking_now"] or bool(row["active_now"])
+            else:
+                cat["meals_today"] += int(row["active_count"] or 0)
+                cat["eat_s_today"] += float(row["active_s_today"] or 0.0)
+                if row["last_active"] is not None:
+                    cat["last_meal"] = (
+                        row["last_active"]
+                        if cat["last_meal"] is None
+                        else max(cat["last_meal"], row["last_active"])
+                    )
+                cat["eating_now"] = cat["eating_now"] or bool(row["active_now"])
+
+    cats_out: list[dict[str, Any]] = []
+    for name in sorted(merged):
+        cat = merged[name]
+        cat.pop("_avatar_custom", None)
+        cat["drink_s_today"] = round(cat["drink_s_today"], 1)
+        cat["eat_s_today"] = round(cat["eat_s_today"], 1)
+        cat["hydration_pct"] = min(100, round(cat["water_ml_today"] / daily_water_goal_ml * 100))
+        cats_out.append(cat)
+
+    connection.send_result(
+        msg["id"],
+        {"cats": cats_out, "devices": {"feeders": n_feeders, "fountains": n_fountains}},
+    )
+
+
 @callback
 def async_setup_websocket_api(hass: HomeAssistant) -> None:
     """Registers every `kibble/*` websocket command. Called once from `__init__.py`'s
@@ -973,3 +1087,4 @@ def async_setup_websocket_api(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_vision_last)
     websocket_api.async_register_command(hass, ws_calibration)
     websocket_api.async_register_command(hass, ws_calibration_action)
+    websocket_api.async_register_command(hass, ws_household_stats)

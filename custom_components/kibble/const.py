@@ -37,6 +37,9 @@ DEFAULT_RETENTION_DAYS = 14
 # well after the entry already works, and a wrong value should degrade to "no clips", not
 # block saving every other option on this same form.
 CONF_SCRYPTED_CLIPS_URL = "scrypted_clips_url"
+# Per-device Scrypted device ID for the Events Recorder plugin (e.g. "240"). Empty falls back
+# to `eating_clips.SCRYPTED_DEVICE_ID` ("240") for backward compatibility.
+CONF_SCRYPTED_DEVICE_ID = "scrypted_device_id"
 # The judge model's own HTTP endpoint base (an OpenAI-compatible `/v1`, e.g. llama-swap's
 # `http://192.168.1.69:9292/v1` -- docs/40-vision-judge.md). Empty (the default) turns the
 # whole second-opinion-judge feature off: no requests, no description-filling, no verdict ever

@@ -242,14 +242,6 @@ FOUNTAIN_CONFIG_SWITCHES: tuple[KibbleFountainSwitchDescription, ...] = (
         value=lambda f: f.auto_refill,
     ),
     KibbleFountainSwitchDescription(
-        key="fountain_light_assist",
-        translation_key="fountain_light_assist",
-        setting_key="light_assist",
-        entity_category=EntityCategory.CONFIG,
-        entity_registry_enabled_default=False,
-        value=lambda f: f.light_assist,
-    ),
-    KibbleFountainSwitchDescription(
         key="fountain_do_not_disturb",
         translation_key="fountain_do_not_disturb",
         setting_key="do_not_disturb",
@@ -266,6 +258,63 @@ FOUNTAIN_CONFIG_SWITCHES: tuple[KibbleFountainSwitchDescription, ...] = (
         value=lambda f: f.drink_detection,
     ),
 )
+
+
+@dataclass(frozen=True, kw_only=True)
+class KibbleFountainLedSwitchDescription(SwitchEntityDescription):
+    """A manual red tank indicator LED switch on a W7H fountain (`POST /led`)."""
+
+    led_field: str
+
+
+FOUNTAIN_LED_SWITCHES: tuple[KibbleFountainLedSwitchDescription, ...] = (
+    KibbleFountainLedSwitchDescription(
+        key="fountain_clean_tank_light",
+        translation_key="fountain_clean_tank_light",
+        led_field="clean_tank",
+    ),
+    KibbleFountainLedSwitchDescription(
+        key="fountain_waste_tank_light",
+        translation_key="fountain_waste_tank_light",
+        led_field="dirty_tank",
+    ),
+)
+
+
+class KibbleFountainLedSwitch(KibbleEntity, SwitchEntity):
+    """Manual control for one of the W7H fountain's red tank indicator lights."""
+
+    entity_description: KibbleFountainLedSwitchDescription
+
+    def __init__(self, coordinator, description: KibbleFountainLedSwitchDescription) -> None:
+        super().__init__(coordinator, description.key)
+        self.entity_description = description
+
+    @property
+    def available(self) -> bool:
+        return super().available and self.coordinator.data.led is not None
+
+    @property
+    def is_on(self) -> bool:
+        led = self.coordinator.data.led
+        if led is None:
+            return False
+        value = getattr(led, self.entity_description.led_field, None)
+        return value in (3, "3", "on")
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        await self._async_write(True)
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        await self._async_write(False)
+
+    async def _async_write(self, enabled: bool) -> None:
+        try:
+            await self.coordinator.async_set_fountain_led(
+                self.entity_description.led_field, enabled
+            )
+        except KibbleError as err:
+            raise_agent_action_failed(f"Set {self.entity_description.led_field} light", err)
 
 
 class KibbleFountainSettingSwitch(KibbleEntity, SwitchEntity):
@@ -306,6 +355,9 @@ def _add_entities(
             KibbleFountainChildLockSwitch(coordinator),
             KibbleFountainHeaterSwitch(coordinator),
         ]
+        entities.extend(
+            KibbleFountainLedSwitch(coordinator, d) for d in FOUNTAIN_LED_SWITCHES
+        )
         entities.extend(
             KibbleFountainSettingSwitch(coordinator, d) for d in FOUNTAIN_CONFIG_SWITCHES
         )

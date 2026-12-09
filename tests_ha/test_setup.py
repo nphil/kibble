@@ -826,7 +826,13 @@ async def test_setup_wires_the_learning_job_to_the_store_and_unload_stops_it(
 
     learning = entry.runtime_data.learning
     assert isinstance(learning, LearningManager)
-    assert listeners == [learning.notify]
+    assert len(listeners) == 1 and callable(listeners[0])
+    # Verify the store listener forwards gallery updates to learning.notify.
+    seen_notifies: list[tuple[int, int]] = []
+    real_notify = learning.notify
+    monkeypatch.setattr(learning, "notify", lambda gen, answers: (seen_notifies.append((gen, answers)), real_notify(gen, answers)))
+    listeners[0](0, 0)
+    assert seen_notifies == [(0, 0)]
 
     client = await hass_ws_client(hass)
     await client.send_json_auto_id({"type": "kibble/learning", "entry_id": entry.entry_id})

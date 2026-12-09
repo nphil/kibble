@@ -101,6 +101,15 @@
       "fountain_refill": {
         "name": "Refill tray"
       },
+      "fountain_deep_clean_start": {
+        "name": "Start boiling water deep clean"
+      },
+      "fountain_deep_clean_confirm": {
+        "name": "Confirm boiling water added"
+      },
+      "fountain_deep_clean_stop": {
+        "name": "Stop deep clean"
+      },
       "fountain_reset_cube": {
         "name": "Reset Fountain Cube C"
       },
@@ -480,8 +489,11 @@
       "fountain_auto_refill": {
         "name": "Auto refill"
       },
-      "fountain_light_assist": {
-        "name": "White fill light"
+      "fountain_clean_tank_light": {
+        "name": "Clean tank red light"
+      },
+      "fountain_waste_tank_light": {
+        "name": "Waste tank red light"
       },
       "fountain_do_not_disturb": {
         "name": "Do-not-disturb"
@@ -910,6 +922,7 @@
           "stream_entity": "Camera entity to stream from (optional)",
           "retention_days": "Keep feeder history for",
           "scrypted_clips_url": "Scrypted clips server (optional)",
+          "scrypted_device_id": "Scrypted device ID (optional)",
           "vision_judge_url": "Vision judge server (optional)",
           "vision_judge_model": "Vision judge model alias",
           "coralhub_url": "CoralHub server (optional)",

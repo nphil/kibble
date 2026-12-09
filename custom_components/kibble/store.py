@@ -503,7 +503,8 @@ class _SyncStore:
                 judge_reason TEXT,
                 judge_model TEXT,
                 judge_at INTEGER,
-                judge_evidence TEXT
+                judge_evidence TEXT,
+                bowl_s REAL
             );
             CREATE INDEX IF NOT EXISTS idx_events_start ON events(start);
             CREATE INDEX IF NOT EXISTS idx_events_open ON events(open);
@@ -774,6 +775,7 @@ class _SyncStore:
         # settled "who ate" for a multi-cat meal (`kibble/session/ate`).
         for column, decl in (
             ("from_photos", "INTEGER NOT NULL DEFAULT 0"), ("ate_confirmed", "INTEGER NOT NULL DEFAULT 0"),
+            ("bowl_s", "REAL"),
         ):
             if column not in event_columns:
                 self.conn.execute(f"ALTER TABLE events ADD COLUMN {column} {decl}")
@@ -926,11 +928,17 @@ class _SyncStore:
             return []
         out: list[tuple[str, int]] = []
         for day_dir in sorted(self.media_root.iterdir()):
-            if not day_dir.is_dir():
+            if not day_dir.is_dir() or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day_dir.name):
                 continue
             total = sum(f.stat().st_size for f in day_dir.glob("**/*") if f.is_file())
             out.append((day_dir.name, total))
         return out
+
+    def _clips_used_bytes(self) -> int:
+        clips_dir = self.media_root / "clips"
+        if not clips_dir.is_dir():
+            return 0
+        return sum(f.stat().st_size for f in clips_dir.iterdir() if f.is_file())
 
     def _media_used_bytes(self) -> int:
         """Total bytes under `media/`, at most a minute old: stat-walking every file takes a
@@ -939,7 +947,10 @@ class _SyncStore:
         cached = self._media_bytes_cache
         now = time.monotonic()
         if cached is None or now - cached[0] > 60:
-            cached = (now, sum(size for _, size in self._media_bytes_by_date()))
+            cached = (
+                now,
+                sum(size for _, size in self._media_bytes_by_date()) + self._clips_used_bytes(),
+            )
             self._media_bytes_cache = cached
         return cached[1]
 
@@ -960,6 +971,7 @@ class _SyncStore:
         after: str | None,
         scene_k: int | None = None,
         subjects: Sequence[Mapping[str, Any]] | None = None,
+        bowl_s: float | None = None,
     ) -> None:
         """Insert-or-update the non-identity columns only. `cat`/`identity_status`/
         `confidence`/`reviewed` are never touched here -- only classification/review writes
@@ -980,11 +992,15 @@ class _SyncStore:
             json.dumps([dict(subject) for subject in subjects], separators=(",", ":"))
             if subjects is not None else None
         )
+        bowl_s_val = bowl_s
+        if bowl_s_val is None and subjects is not None:
+            total_bowl = sum(float(subject.get("bowl_s") or 0.0) for subject in subjects)
+            bowl_s_val = round(total_bowl, 2) if total_bowl > 0 else None
         self.conn.execute(
             """
             INSERT INTO events(uid, device_event_id, kind, start, end, open, eat_start,
-                                scene, scene_k, subjects, before, after, reviewed, updated)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
+                                scene, scene_k, subjects, before, after, bowl_s, reviewed, updated)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
             ON CONFLICT(uid) DO UPDATE SET
                 kind=CASE WHEN events.reviewed=1 THEN events.kind ELSE excluded.kind END,
                 end=excluded.end, open=excluded.open, eat_start=excluded.eat_start,
@@ -993,9 +1009,13 @@ class _SyncStore:
                 subjects=COALESCE(excluded.subjects, events.subjects),
                 before=COALESCE(events.before, excluded.before),
                 after=COALESCE(events.after, excluded.after),
+                bowl_s=COALESCE(excluded.bowl_s, events.bowl_s),
                 updated=excluded.updated
             """,
-            (uid, device_event_id, kind, start, end, int(open_), eat_start, scene, scene_k, subjects_json, before, after, now),
+            (
+                uid, device_event_id, kind, start, end, int(open_), eat_start,
+                scene, scene_k, subjects_json, before, after, bowl_s_val, now,
+            ),
         )
         self.conn.commit()
 
@@ -1895,6 +1915,7 @@ class _SyncStore:
             "before": _asset(self.entry_id, row["before"]),
             "after": _asset(self.entry_id, row["after"]),
             "sample_count": len(candidates),
+            "bowl_s": row["bowl_s"],
             "clip": self._clip_payload(row),
             "session": row["parent_uid"],
         }
@@ -2214,7 +2235,7 @@ class _SyncStore:
             "open": bool(row["open"]), "cat": row["cat"], "identity": identity_status,
             "confidence": row["confidence"] if identity_status == "auto" else None,
             "scene": _asset(self.entry_id, row["scene"]), "before": _asset(self.entry_id, row["before"]),
-            "after": _asset(self.entry_id, row["after"]),
+            "after": _asset(self.entry_id, row["after"]), "bowl_s": row["bowl_s"],
             "clip": self._clip_payload(row), "session": row["parent_uid"],
         }
 
@@ -2936,20 +2957,35 @@ class _SyncStore:
             confidence = None if part.reviewed else part.confidence
             before = row["before"] if part.ate else None
             after = row["after"] if part.ate else None
+            child_bowl_s: float | None = None
+            if row["subjects"]:
+                try:
+                    raw_subjects = json.loads(row["subjects"])
+                except ValueError:
+                    raw_subjects = []
+                if isinstance(raw_subjects, list):
+                    matched_bowl = sum(
+                        float(s.get("bowl_s") or 0.0)
+                        for s in raw_subjects
+                        if isinstance(s, dict) and s.get("sid") in subject_ids
+                    )
+                    if matched_bowl > 0:
+                        child_bowl_s = round(matched_bowl, 2)
             old = existing.get(child_uid)
             if old is None:
                 self.conn.execute(
                     "INSERT INTO events(uid, device_event_id, kind, start, end, open, eat_start, scene, "
-                    "before, after, cat, identity_status, confidence, reviewed, updated, parent_uid, hidden) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)",
+                    "before, after, bowl_s, cat, identity_status, confidence, reviewed, updated, parent_uid, hidden) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)",
                     (child_uid, row["device_event_id"], kind, start, end, int(bool(row["open"])), eat_start,
-                     row["scene"], before, after, part.cat, status, confidence, int(part.reviewed), now, session_uid),
+                     row["scene"], before, after, child_bowl_s, part.cat, status, confidence, int(part.reviewed), now, session_uid),
                 )
                 changed = True
             else:
                 desired = {
                     "kind": kind, "start": start, "end": end, "open": int(bool(row["open"])),
                     "eat_start": eat_start, "scene": row["scene"], "before": before, "after": after,
+                    "bowl_s": child_bowl_s if child_bowl_s is not None else old["bowl_s"],
                     "cat": part.cat, "identity_status": status, "confidence": confidence,
                     "reviewed": int(part.reviewed), "hidden": 0,
                 }
@@ -3995,6 +4031,72 @@ class _SyncStore:
             cats=cats,
         )
 
+    def daily_cat_stats(self, since: int) -> list[dict[str, Any]]:
+        """Per-cat active eating/drinking stats since `since` (local midnight) for household
+        aggregation (`kibble/household/stats`). Uses active `bowl_s` when recorded, falling back
+        to event span `end - start`."""
+        now = _now()
+        out: list[dict[str, Any]] = []
+        for cat_row in self.cats():
+            name = cat_row["name"]
+            avatar_asset, avatar_custom, _updated = self._avatar_state(name)
+            training = self.training_counts(name)
+            rows = self.conn.execute(
+                "SELECT start, end, open, bowl_s FROM events "
+                "WHERE cat=? AND kind IN ('eat', 'drink') AND hidden=0 AND start>=?",
+                (name, since),
+            ).fetchall()
+            active_s_list: list[float] = []
+            for r in rows:
+                bowl_s = r["bowl_s"]
+                if bowl_s is not None and float(bowl_s) > 0:
+                    active_s_list.append(float(bowl_s))
+                else:
+                    end_ts = r["end"] if r["end"] is not None else now
+                    active_s_list.append(float(max(0, end_ts - r["start"])))
+            active_now = (
+                self.conn.execute(
+                    "SELECT 1 FROM events WHERE cat=? AND kind IN ('eat', 'drink') "
+                    "AND open=1 AND hidden=0 LIMIT 1",
+                    (name,),
+                ).fetchone()
+                is not None
+            )
+            present = (
+                self.conn.execute(
+                    "SELECT 1 FROM events WHERE cat=? AND open=1 AND hidden=0 LIMIT 1",
+                    (name,),
+                ).fetchone()
+                is not None
+            )
+            last_active_row = self.conn.execute(
+                "SELECT MAX(start) AS m FROM events "
+                "WHERE cat=? AND kind IN ('eat', 'drink') AND hidden=0",
+                (name,),
+            ).fetchone()
+            last_seen_row = self.conn.execute(
+                "SELECT MAX(start) AS m FROM events "
+                "WHERE cat=? AND kind IN ('visit', 'eat', 'drink') AND hidden=0",
+                (name,),
+            ).fetchone()
+            out.append(
+                {
+                    "name": name,
+                    "color": cat_row["color"],
+                    "avatar": avatar_asset["url"] if avatar_asset is not None else None,
+                    "avatar_custom": avatar_custom,
+                    "training_photos": training["total"],
+                    "active_count": len(rows),
+                    "active_s_today": sum(active_s_list),
+                    "water_ml_today": sum(max(2, round(s * 0.25)) for s in active_s_list),
+                    "active_now": active_now,
+                    "present": present,
+                    "last_active": last_active_row["m"],
+                    "last_seen": last_seen_row["m"],
+                }
+            )
+        return out
+
     # --- retention -----------------------------------------------------------------------------
 
     def purge(self, retention_days: int) -> None:
@@ -4017,18 +4119,52 @@ class _SyncStore:
         for uid in feed_uids:
             self._delete_feed(uid)
         self.conn.execute("DELETE FROM skips WHERE ts<?", (cutoff,))
+        self._purge_old_local_clips(cutoff)
         self.conn.commit()
+
+    def _delete_local_clip(self, clip_id: str | None) -> None:
+        if not clip_id or not clip_id.startswith("local:clips/"):
+            return
+        clips_dir = (self.media_root / "clips").resolve()
+        rel = clip_id.removeprefix("local:")
+        target = (self.media_root / rel).resolve()
+        if target.is_relative_to(clips_dir):
+            try:
+                target.unlink()
+            except FileNotFoundError:
+                pass
+
+    def _purge_old_local_clips(self, cutoff: int) -> None:
+        clips_dir = self.media_root / "clips"
+        if not clips_dir.is_dir():
+            return
+        now = time.time()
+        for path in clips_dir.iterdir():
+            if not path.is_file():
+                continue
+            try:
+                mtime = path.stat().st_mtime
+            except OSError:
+                continue
+            if path.name.startswith(".") and now - mtime < 600:
+                continue
+            if mtime < cutoff:
+                try:
+                    path.unlink()
+                except OSError:
+                    pass
 
     def _delete_event(self, uid: str) -> None:
         for child_uid in [
             r["uid"] for r in self.conn.execute("SELECT uid FROM events WHERE parent_uid=?", (uid,)).fetchall()
         ]:
             self._delete_event(child_uid)
-        row = self.conn.execute("SELECT scene, before, after FROM events WHERE uid=?", (uid,)).fetchone()
+        row = self.conn.execute("SELECT scene, before, after, clip_id FROM events WHERE uid=?", (uid,)).fetchone()
         if row is not None:
             for asset in (row["scene"], row["before"], row["after"]):
                 if asset:
                     self.delete_media(asset)
+            self._delete_local_clip(row["clip_id"])
         for r in self.conn.execute(
             "SELECT body, face, scene FROM samples WHERE event_uid=?", (uid,)
         ).fetchall():
@@ -4100,6 +4236,11 @@ class KibbleStore:
         self._learning_listener: Callable[[int, int], None] | None = None
         self._peer_stores_fn: Callable[[], list[KibbleStore]] | None = None
         self._suppress_peer_notify = False
+
+    @property
+    def media_dir(self) -> Path:
+        """Directory holding archived evidence media and locally recorded clips."""
+        return self._root / "media"
 
     def set_peer_stores_provider(self, fn: Callable[[], list[KibbleStore]] | None) -> None:
         """Supplies sibling Kibble entries' stores so all household devices (e.g. Feeder +
@@ -4501,6 +4642,9 @@ class KibbleStore:
 
     async def async_identity_summary(self) -> DeviceIdentitySummary:
         return await self._run(self._sync.identity_summary)
+
+    async def async_daily_cat_stats(self, since: int) -> list[dict[str, Any]]:
+        return await self._run(self._sync.daily_cat_stats, since)
 
     async def async_purge(self, retention_days: int) -> None:
         await self._run(self._sync.purge, retention_days)

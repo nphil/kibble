@@ -32,13 +32,20 @@ from typing import TYPE_CHECKING, Any
 
 from . import autolearn, coral_identity, crop_geometry, dino_identity, identity, sessions
 from .api import DetectionEvent, FeedRecord, KibbleClient, KibbleError, OtherSubjectSample, Sample
+from .const import (
+    CONF_HOST,
+    CONF_STREAM_ENTITY,
+    CONF_STREAM_URL,
+    DEFAULT_RTSP_PATH,
+    DEFAULT_RTSP_PORT,
+)
 from .store import KibbleStore, _utc_date
 
 if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
 
     from .coordinator import KibbleCoordinator
-    from .eating_clips import ClipLinker as EatingClipLinker
+    from .eating_clips import ClipLinker as EatingClipLinker, LocalClipRecorder
     from .judge import VisionJudge
 
 _LOGGER = logging.getLogger(__name__)
@@ -484,6 +491,8 @@ class IdentityEngine:
 class Ingestor:
     """Consumes one poll/push cycle's `events`/`feeds` for one config entry."""
 
+    _local_recorder: LocalClipRecorder | None = None
+
     def __init__(
         self,
         hass: HomeAssistant,
@@ -493,6 +502,7 @@ class Ingestor:
         engine: IdentityEngine,
         clip_linker: EatingClipLinker | None = None,
         vision_judge: VisionJudge | None = None,
+        local_recorder: LocalClipRecorder | None = None,
     ) -> None:
         self._hass = hass
         self._entry_id = entry_id
@@ -505,6 +515,8 @@ class Ingestor:
         # own `enabled` gates every call here on whether a Scrypted clips server is configured
         # at all (`docs/39-eating-clips.md`).
         self._clip_linker = clip_linker
+        # Fallback local RTSP clip recorder used only when Scrypted `clip_linker` is disabled.
+        self._local_recorder = local_recorder
         # Same `None`-in-tests, `enabled`-gated shape as `_clip_linker` above, but public:
         # unlike the clip linker, `diagnostics.py` reads this instance directly through
         # `coordinator.ingestor.vision_judge` (docs/40-vision-judge.md).
@@ -515,6 +527,33 @@ class Ingestor:
         # actually run -- the first one is scheduled from the coordinator's own first refresh,
         # strictly after `__init__.py` makes this assignment.
         self.coordinator: KibbleCoordinator | None = None
+
+    def _use_local_recorder(self) -> bool:
+        return self._local_recorder is not None and (
+            self._clip_linker is None or not self._clip_linker.enabled
+        )
+
+    async def _resolve_rtsp_url(self) -> str | None:
+        entry = getattr(self.coordinator, "entry", None) if self.coordinator is not None else None
+        if entry is None:
+            return None
+        delegate = (entry.options.get(CONF_STREAM_ENTITY) or "").strip()
+        if delegate and self._hass is not None:
+            try:
+                from homeassistant.components.camera import async_get_stream_source
+
+                source = await async_get_stream_source(self._hass, delegate)
+                if source:
+                    return source
+            except Exception:  # noqa: BLE001
+                pass
+        configured = (entry.options.get(CONF_STREAM_URL) or "").strip()
+        if configured:
+            return configured
+        host = entry.data.get(CONF_HOST)
+        if host:
+            return f"rtsp://{host}:{DEFAULT_RTSP_PORT}{DEFAULT_RTSP_PATH}"
+        return None
 
     async def async_ingest(
         self, events: Sequence[DetectionEvent], feeds: Sequence[FeedRecord]
@@ -528,14 +567,17 @@ class Ingestor:
                 _LOGGER.exception("Failed to ingest event %s", event.event_id)
         # `events` is the feeder's whole current list, so a row still open in the store that it
         # does not list as open has lost its track for good -- see `close_orphaned_open`.
+        live_open_uids = {event_uid(self._entry_id, event) for event in events if event.open}
         try:
-            closed = await self._store.async_close_orphaned_open(
-                {event_uid(self._entry_id, event) for event in events if event.open}
-            )
+            closed = await self._store.async_close_orphaned_open(live_open_uids)
             if closed:
                 _LOGGER.warning("Closed %d visit(s) the feeder no longer reports as open", closed)
         except Exception:  # noqa: BLE001 -- must never abort the ingest pass
             _LOGGER.exception("Failed to close orphaned open events")
+        if self._use_local_recorder() and self._local_recorder is not None:
+            active_uid = self._local_recorder.active_uid
+            if active_uid is not None and active_uid not in live_open_uids:
+                await self._local_recorder.finish_recording(active_uid, keep=False)
         for feed in feeds:
             try:
                 await self._ingest_feed(feed)
@@ -576,6 +618,12 @@ class Ingestor:
         if after is None and event.image_after:
             after, _data = await self._fetch_event_asset(event.image_after, date)
 
+        bowl_s: float | None = None
+        if event.subjects:
+            total_bowl_s = sum(subject.bowl_s for subject in event.subjects)
+            if total_bowl_s > 0:
+                bowl_s = round(total_bowl_s, 2)
+
         await self._store.async_upsert_event(
             uid=uid,
             device_event_id=event.event_id,
@@ -587,15 +635,31 @@ class Ingestor:
             scene=scene,
             scene_k=event.scene_k,
             subjects=[subject.as_json() for subject in event.subjects] if event.subjects is not None else None,
+            bowl_s=bowl_s,
             before=before,
             after=after,
         )
-        if self._clip_linker is not None and event.kind == "eat" and not event.open and event.end is not None:
-            # A closing "eat" -- start (or leave running) the background clip-lookup arc for
-            # this session (`docs/39-eating-clips.md`). `schedule_link` is its own dedup: a
-            # device that keeps re-reporting the same closed, still-unlinked event on later
-            # polls never restarts the retry schedule from the top.
-            self._clip_linker.schedule_link(uid, event.ts, event.end)
+        if self._clip_linker is not None and self._clip_linker.enabled:
+            if event.kind in ("eat", "drink") and not event.open and event.end is not None:
+                # A closing "eat"/"drink" -- start (or leave running) the background clip-lookup
+                # arc for this session (`docs/39-eating-clips.md`). `schedule_link` is its own
+                # dedup: a device that keeps re-reporting the same closed, still-unlinked event on
+                # later polls never restarts the retry schedule from the top.
+                self._clip_linker.schedule_link(uid, event.ts, event.end)
+        elif self._use_local_recorder() and self._local_recorder is not None:
+            if event.open:
+                if not self._local_recorder.is_recording(uid):
+                    rtsp_url = await self._resolve_rtsp_url()
+                    if rtsp_url:
+                        await self._local_recorder.start_recording(uid, rtsp_url)
+            elif self._local_recorder.is_recording(uid):
+                keep = event.kind in ("eat", "drink")
+                recorded = await self._local_recorder.finish_recording(uid, keep=keep)
+                if recorded is not None:
+                    clip_id, start_ms, end_ms = recorded
+                    await self._store.async_set_event_clip(
+                        uid, clip_id=clip_id, clip_start_ms=start_ms, clip_end_ms=end_ms
+                    )
 
         existing_samples = await self._store.async_existing_sample_uids(uid)
         new_samples = False
