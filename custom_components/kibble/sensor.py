@@ -224,8 +224,17 @@ async def async_setup_entry(
 class KibbleFountainSensorDescription(SensorEntityDescription):
     """A fountain sensor and how to read it from `FountainState`."""
 
-    value: Callable[[FountainState], float | int | str | None]
+    value: Callable[[FountainState], float | int | str | datetime | None]
     attributes: Callable[[FountainState], dict[str, Any]] | None = None
+
+
+def _epoch_to_datetime(seconds: int | None) -> datetime | None:
+    return None if seconds is None else datetime.fromtimestamp(seconds, tz=dt_util.UTC)
+
+
+def _epoch_to_iso(seconds: int | None) -> str | None:
+    dt = _epoch_to_datetime(seconds)
+    return None if dt is None else dt.isoformat()
 
 
 FOUNTAIN_SENSORS: tuple[KibbleFountainSensorDescription, ...] = (
@@ -306,6 +315,29 @@ FOUNTAIN_SENSORS: tuple[KibbleFountainSensorDescription, ...] = (
         entity_category=EntityCategory.DIAGNOSTIC,
         entity_registry_enabled_default=False,
         value=lambda f: f.dc_voltage_v,
+    ),
+    # Automatic care (firmware 'automation' block). Enabled by default: the card and the
+    # user read "when is the next flush" / "when was the tray last topped up" directly.
+    KibbleFountainSensorDescription(
+        key="fountain_next_flush",
+        translation_key="fountain_next_flush",
+        device_class=SensorDeviceClass.TIMESTAMP,
+        value=lambda f: _epoch_to_datetime(f.next_flush),
+        attributes=lambda f: {
+            "waiting_for": f.flush_waiting,
+            "last_flush": _epoch_to_iso(f.last_flush),
+        },
+    ),
+    KibbleFountainSensorDescription(
+        key="fountain_last_refill",
+        translation_key="fountain_last_refill",
+        device_class=SensorDeviceClass.TIMESTAMP,
+        value=lambda f: _epoch_to_datetime(f.last_refill),
+        attributes=lambda f: {
+            "waiting_for": f.refill_waiting,
+            "paused_until": _epoch_to_iso(f.refill_paused_until),
+            "refills_24h": f.refills_24h,
+        },
     ),
 )
 
@@ -424,7 +456,7 @@ class KibbleFountainSensor(KibbleEntity, SensorEntity):
         self.entity_description = description
 
     @property
-    def native_value(self) -> float | int | str | None:
+    def native_value(self) -> float | int | str | datetime | None:
         return self.entity_description.value(self.coordinator.data.fountain)
 
     @property

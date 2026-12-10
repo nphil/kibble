@@ -129,6 +129,13 @@ FOUNTAIN_BUTTONS: tuple[KibbleFountainButtonDescription, ...] = (
         action="deep_clean_stop",
         action_label="Stop deep clean",
     ),
+    # Dismisses the fountain's active alerts and lets automatic refill try again.
+    KibbleFountainButtonDescription(
+        key="fountain_clear_alerts",
+        translation_key="fountain_clear_alerts",
+        action="clear_alerts",
+        action_label="Clear alerts",
+    ),
     KibbleFountainButtonDescription(
         key="fountain_reset_cube",
         translation_key="fountain_reset_cube",

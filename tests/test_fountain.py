@@ -158,6 +158,8 @@ def test_fountain_translations_present_and_synced() -> None:
             "fountain_cube_days",
             "fountain_soc_temperature",
             "fountain_dc_voltage",
+            "fountain_next_flush",
+            "fountain_last_refill",
         ],
         "binary_sensor": [
             "fountain_drinking",
@@ -165,6 +167,7 @@ def test_fountain_translations_present_and_synced() -> None:
             "fountain_clean_tank_installed",
             "fountain_waste_tank_installed",
             "fountain_heating",
+            "fountain_problem",
         ],
         "button": [
             "fountain_flush",
@@ -179,6 +182,7 @@ def test_fountain_translations_present_and_synced() -> None:
             "fountain_reset_pump",
             "fountain_reset_water_calibration",
             "fountain_clean_tank_refilled",
+            "fountain_clear_alerts",
         ],
         "light": [
             "fountain_clean_tank_light",
@@ -192,12 +196,17 @@ def test_fountain_translations_present_and_synced() -> None:
             "fountain_auto_refill",
             "fountain_do_not_disturb",
             "fountain_drink_detection",
+            "fountain_auto_water_change",
+            "fountain_beeps",
         ],
         "number": [
             "fountain_target_temp",
             "fountain_flush_interval",
             "fountain_water_change_cycle",
+            "fountain_flow_on_minutes",
+            "fountain_flow_off_minutes",
         ],
+        "text": ["fountain_quiet_hours"],
     }
     for domain, keys in expected.items():
         for key in keys:
@@ -205,6 +214,8 @@ def test_fountain_translations_present_and_synced() -> None:
             name = entry["name"]
             assert name and name[0].isupper(), f"{domain}.{key} name must be capitalized: {name!r}"
 
+    assert strings["entity"]["select"]["fountain_flow_mode"]["state"]["intermittent"] == "Intermittent"
+    assert strings["entity"]["switch"]["fountain_do_not_disturb"]["name"] == "Quiet hours"
     assert "name" in strings["config"]["step"]["user"]["data"]
     assert "fountain_light_assist" not in strings["entity"]["switch"]
     assert "fountain_clean_tank_light" not in strings["entity"]["switch"]
@@ -493,3 +504,61 @@ def test_fountain_learned_water_ledger_fields() -> None:
         assert buttons[key].action == action
         assert buttons[key].entity_registry_enabled_default is not False
         assert buttons[key].entity_category == "config"
+
+
+def test_fountain_automation_fields_parse() -> None:
+    raw = {
+        "flow_mode": "intermittent",
+        "flow_on_min": 5,
+        "flow_off_min": 20,
+        "auto_water_change": True,
+        "dnd_from_min": 1320,
+        "dnd_till_min": 420,
+        "quiet_now": True,
+        "sound_enable": False,
+        "automation": {
+            "last_refill": 1_800_000_000,
+            "last_flush": None,
+            "next_flush": 1_800_003_600,
+            "flush_waiting": "quiet_hours",
+            "refill_waiting": "pet_present",
+            "refill_paused_until": 1_800_000_900,
+            "refills_24h": 3,
+        },
+        "alerts": ["refill_timeout", "pump_fault"],
+    }
+    f = fountain.FountainState.from_raw(raw)
+    assert f.flow_mode == "intermittent"
+    assert "intermittent" in fountain.FLOW_MODES
+    assert (f.flow_on_min, f.flow_off_min) == (5, 20)
+    assert f.auto_water_change is True
+    assert (f.dnd_from_min, f.dnd_till_min, f.quiet_now) == (1320, 420, True)
+    assert f.sound_enable is False
+    assert f.last_refill == 1_800_000_000 and f.last_flush is None
+    assert f.next_flush == 1_800_003_600
+    assert f.flush_waiting == "quiet_hours" and f.refill_waiting == "pet_present"
+    assert f.refill_paused_until == 1_800_000_900 and f.refills_24h == 3
+    assert f.alerts == ("refill_timeout", "pump_fault")
+    msg = fountain.alert_message(f.alerts)
+    assert msg == (
+        "The tray did not fill. Check the clean tank and its hose. "
+        "The fountain pump is not running. It may be blocked."
+    )
+
+
+def test_fountain_automation_fields_tolerate_older_firmware() -> None:
+    f = fountain.FountainState.from_raw({"board": "w7h", "flow_mode": "smart"})
+    assert f.alerts == ()
+    assert fountain.alert_message(f.alerts) is None
+    for name in (
+        "flow_on_min", "flow_off_min", "auto_water_change", "dnd_from_min", "dnd_till_min",
+        "quiet_now", "sound_enable", "last_refill", "last_flush", "next_flush",
+        "flush_waiting", "refill_waiting", "refill_paused_until", "refills_24h",
+    ):
+        assert getattr(f, name) is None, name
+    # junk is ignored, not guessed at
+    g = fountain.FountainState.from_raw(
+        {"dnd_from_min": 5000, "automation": {"next_flush": 0, "refills_24h": "x"}, "alerts": "oops"}
+    )
+    assert g.dnd_from_min is None and g.next_flush is None and g.refills_24h is None
+    assert g.alerts == ()
