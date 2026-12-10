@@ -1489,7 +1489,7 @@ class KibbleCoordinator(DataUpdateCoordinator[KibbleData]):
         return result
 
     async def async_fountain_action(self, action: str) -> dict[str, Any]:
-        """Run a one-shot fountain action (`flush`, `drain`, `refill`, `cube_reset`)."""
+        """Run a one-shot fountain action (`flush`, `drain`, `refill`, `cube_reset`, `reset_water_calibration`, `clean_tank_refilled`)."""
         try:
             return await self.client.fountain_command(action)
         finally:

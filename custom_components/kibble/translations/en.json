@@ -118,6 +118,12 @@
       },
       "fountain_reset_pump": {
         "name": "Reset circulation pump"
+      },
+      "fountain_reset_water_calibration": {
+        "name": "Reset water level calibration"
+      },
+      "fountain_clean_tank_refilled": {
+        "name": "Clean tank refilled"
       }
     },
     "event": {

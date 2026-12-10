@@ -177,6 +177,8 @@ def test_fountain_translations_present_and_synced() -> None:
             "fountain_reset_cube",
             "fountain_reset_lift",
             "fountain_reset_pump",
+            "fountain_reset_water_calibration",
+            "fountain_clean_tank_refilled",
         ],
         "light": [
             "fountain_clean_tank_light",
@@ -422,3 +424,72 @@ async def test_fountain_tank_lights_effects_and_wire_contract() -> None:
     with pytest.raises(ServiceValidationError):
         await clean_ent.async_turn_on(**{ATTR_EFFECT: "Rainbow"})
     assert len(session.calls) == calls_before
+
+
+def test_fountain_learned_water_ledger_fields() -> None:
+    from kibble.button import FOUNTAIN_BUTTONS
+    from kibble.sensor import FOUNTAIN_SENSORS
+
+    raw = {
+        "clean_level": "ok",
+        "clean_percent": 64,
+        "clean_ml": 3216,
+        "waste_level": "ok",
+        "waste_percent": 61,
+        "waste_ml": 1100,
+        "waste_flushes": 4,
+        "tray_ml": 180,
+        "water_calibration": {
+            "status": "learning",
+            "clean_cycles": 2,
+            "waste_cycles": 1,
+            "tray_refills": 3,
+            "clean_capacity_ml": 5000,
+            "waste_capacity_ml": 1800,
+            "flow_ml_per_s": 32.5,
+            "clean_tracking": True,
+            "waste_tracking": False,
+        },
+    }
+    state = fountain.FountainState.from_raw(raw)
+    assert state.clean_liters == 3.2
+    assert state.waste_liters == 1.1
+    assert (state.clean_ml, state.waste_ml, state.tray_ml) == (3216, 1100, 180)
+
+    clean = next(d for d in FOUNTAIN_SENSORS if d.key == "fountain_clean_level").attributes(state)
+    assert clean["percent"] == 64
+    assert clean["estimated_liters"] == 3.2
+    assert clean["estimated_ml"] == 3216
+    assert clean["tracking"] is True
+    assert clean["tray_ml"] == 180
+    assert clean["calibration_status"] == "learning"
+    assert clean["clean_cycles"] == 2
+    assert clean["flow_ml_per_s"] == 32.5
+
+    waste = next(d for d in FOUNTAIN_SENSORS if d.key == "fountain_waste_level").attributes(state)
+    assert waste["tracking"] is False
+    assert waste["estimated_ml"] == 1100
+    assert waste["flushes_since_empty"] == 4
+
+    # Learned waste capacity replaces the 1.8 L default.
+    raw["water_calibration"]["waste_capacity_ml"] = 1650
+    state2 = fountain.FountainState.from_raw(raw)
+    waste2 = next(d for d in FOUNTAIN_SENSORS if d.key == "fountain_waste_level").attributes(state2)
+    assert waste2["capacity_liters"] == 1.65
+
+    # Older firmware: falls back to percent x capacity, no calibration block.
+    old = fountain.FountainState.from_raw({"clean_level": "low", "waste_level": "high"})
+    assert old.clean_ml is None and old.water_calibration is None
+    assert old.clean_liters is not None and old.waste_liters is not None
+    attrs = next(d for d in FOUNTAIN_SENSORS if d.key == "fountain_waste_level").attributes(old)
+    assert attrs["capacity_liters"] == fountain.WASTE_TANK_LITERS
+    assert attrs["tracking"] is None and attrs["calibration_status"] is None
+
+    buttons = {d.key: d for d in FOUNTAIN_BUTTONS}
+    for key, action in (
+        ("fountain_reset_water_calibration", "reset_water_calibration"),
+        ("fountain_clean_tank_refilled", "clean_tank_refilled"),
+    ):
+        assert buttons[key].action == action
+        assert buttons[key].entity_registry_enabled_default is not False
+        assert buttons[key].entity_category == "config"
