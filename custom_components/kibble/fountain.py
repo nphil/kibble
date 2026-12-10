@@ -237,6 +237,10 @@ class FountainState:
     deep_clean_stage: str = "idle"
     deep_clean_remaining_s: int = 0
     waste_flushes: int | None = None
+    clean_ml: int | None = None
+    waste_ml: int | None = None
+    tray_ml: int | None = None
+    water_calibration: dict[str, Any] | None = None
 
     @classmethod
     def from_raw(
@@ -262,16 +266,30 @@ class FountainState:
         if waste_pct is not None:
             waste_pct = max(0, min(100, waste_pct))
 
-        clean_liters = (
-            round((clean_pct / 100.0) * CLEAN_TANK_LITERS, 1)
-            if clean_pct is not None
-            else None
-        )
-        waste_liters = (
-            round((waste_pct / 100.0) * WASTE_TANK_LITERS, 1)
-            if waste_pct is not None
-            else None
-        )
+        clean_ml = _as_int(raw.get("clean_ml"))
+        waste_ml = _as_int(raw.get("waste_ml"))
+        tray_ml = _as_int(raw.get("tray_ml"))
+        if clean_ml is not None:
+            clean_ml = max(0, clean_ml)
+        if waste_ml is not None:
+            waste_ml = max(0, waste_ml)
+        if tray_ml is not None:
+            tray_ml = max(0, tray_ml)
+        cal_raw = raw.get("water_calibration")
+        water_calibration = cal_raw if isinstance(cal_raw, dict) else None
+
+        if clean_ml is not None:
+            clean_liters = round(clean_ml / 1000.0, 1)
+        elif clean_pct is not None:
+            clean_liters = round((clean_pct / 100.0) * CLEAN_TANK_LITERS, 1)
+        else:
+            clean_liters = None
+        if waste_ml is not None:
+            waste_liters = round(waste_ml / 1000.0, 1)
+        elif waste_pct is not None:
+            waste_liters = round((waste_pct / 100.0) * WASTE_TANK_LITERS, 1)
+        else:
+            waste_liters = None
 
         water_temp = _as_float(
             raw.get("water_temp_c")
@@ -412,4 +430,25 @@ class FountainState:
             deep_clean_stage=deep_clean_stage,
             deep_clean_remaining_s=deep_clean_remaining_s,
             waste_flushes=_as_int(raw.get("waste_flushes")),
+            clean_ml=clean_ml,
+            waste_ml=waste_ml,
+            tray_ml=tray_ml,
+            water_calibration=water_calibration,
         )
+
+
+def water_calibration_attributes(f: FountainState) -> dict[str, Any]:
+    """Learned-water-ledger details for the tank sensors (empty on older firmware)."""
+    cal = f.water_calibration or {}
+    return {
+        "calibration_status": cal.get("status"),
+        "clean_cycles": _as_int(cal.get("clean_cycles")),
+        "waste_cycles": _as_int(cal.get("waste_cycles")),
+        "tray_refills": _as_int(cal.get("tray_refills")),
+        "flow_ml_per_s": _as_float(cal.get("flow_ml_per_s")),
+    }
+
+
+def waste_capacity_liters(f: FountainState) -> float:
+    cap = _as_int((f.water_calibration or {}).get("waste_capacity_ml"))
+    return round(cap / 1000.0, 2) if cap else WASTE_TANK_LITERS

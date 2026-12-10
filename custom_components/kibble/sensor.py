@@ -40,7 +40,8 @@ from .fountain import (
     CLEAN_TANK_LITERS,
     FountainState,
     WASTE_LEVELS as FOUNTAIN_WASTE_LEVELS,
-    WASTE_TANK_LITERS,
+    waste_capacity_liters,
+    water_calibration_attributes,
 )
 from .learning import STATES as LEARNING_STATES
 from .stacks import applies_to
@@ -238,6 +239,10 @@ FOUNTAIN_SENSORS: tuple[KibbleFountainSensorDescription, ...] = (
             "percent": f.clean_percent,
             "estimated_liters": f.clean_liters,
             "capacity_liters": CLEAN_TANK_LITERS,
+            "estimated_ml": f.clean_ml,
+            "tracking": (f.water_calibration or {}).get("clean_tracking"),
+            "tray_ml": f.tray_ml,
+            **water_calibration_attributes(f),
         },
     ),
     KibbleFountainSensorDescription(
@@ -249,8 +254,11 @@ FOUNTAIN_SENSORS: tuple[KibbleFountainSensorDescription, ...] = (
         attributes=lambda f: {
             "percent": f.waste_percent,
             "estimated_liters": f.waste_liters,
-            "capacity_liters": WASTE_TANK_LITERS,
+            "capacity_liters": waste_capacity_liters(f),
             "flushes_since_empty": f.waste_flushes,
+            "estimated_ml": f.waste_ml,
+            "tracking": (f.water_calibration or {}).get("waste_tracking"),
+            **water_calibration_attributes(f),
         },
     ),
     KibbleFountainSensorDescription(

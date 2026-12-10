@@ -177,6 +177,15 @@ _ENABLED_BY_DEFAULT_EXCEPTIONS = {
         "same reasoning as detection_overlay above -- it narrows what that overlay draws "
         "while the user is watching it, so it has to be reachable next to it"
     ),
+    "button.fountain_reset_water_calibration": (
+        "Nitin explicitly asked for the water-level calibration reset to be visible by "
+        "default; documented in button.py's FOUNTAIN_BUTTONS comment"
+    ),
+    "button.fountain_clean_tank_refilled": (
+        "Nitin explicitly asked for the 'clean tank refilled' tap to be visible by default "
+        "(pouring in through the lid does not trip the float); documented in button.py's "
+        "FOUNTAIN_BUTTONS comment"
+    ),
 }
 
 
