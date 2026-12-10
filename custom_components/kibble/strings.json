@@ -46,13 +46,25 @@
         "name": "Drinking"
       },
       "fountain_tray_installed": {
-        "name": "Drinking tray"
+        "name": "Drinking tray",
+        "state": {
+          "on": "Fitted",
+          "off": "Removed"
+        }
       },
       "fountain_clean_tank_installed": {
-        "name": "Clean tank seated"
+        "name": "Clean tank seated",
+        "state": {
+          "on": "Seated",
+          "off": "Removed"
+        }
       },
       "fountain_waste_tank_installed": {
-        "name": "Waste tank seated"
+        "name": "Waste tank seated",
+        "state": {
+          "on": "Seated",
+          "off": "Removed"
+        }
       },
       "fountain_heating": {
         "name": "Heating"
@@ -87,31 +99,31 @@
         "name": "Hopper 2 full"
       },
       "hopper_full": {
-        "name": "Both hoppers full"
+        "name": "Hopper full (both)"
       },
       "call_cats": {
         "name": "Call the cats"
       },
       "fountain_flush": {
-        "name": "Flush tray"
+        "name": "Tray flush"
       },
       "fountain_turbo_flush": {
-        "name": "Turbo flush"
+        "name": "Tray turbo flush"
       },
       "fountain_drain": {
-        "name": "Manual tray drain"
+        "name": "Tray drain"
       },
       "fountain_refill": {
-        "name": "Refill tray"
+        "name": "Tray refill"
       },
       "fountain_deep_clean_start": {
-        "name": "Start boiling water deep clean"
+        "name": "Deep clean: start"
       },
       "fountain_deep_clean_confirm": {
-        "name": "Confirm boiling water added"
+        "name": "Deep clean: confirm boiling water added"
       },
       "fountain_deep_clean_stop": {
-        "name": "Stop deep clean"
+        "name": "Deep clean: stop"
       },
       "fountain_reset_cube": {
         "name": "Reset Fountain Cube C"
@@ -178,7 +190,7 @@
         "name": "Dish after feed"
       },
       "last_detection": {
-        "name": "Last detection"
+        "name": "Last detection photo"
       },
       "cat_avatar": {
         "name": "{cat_name} avatar"
@@ -189,10 +201,10 @@
         "name": "Status light"
       },
       "fountain_clean_tank_light": {
-        "name": "Clean tank red light"
+        "name": "Clean tank light"
       },
       "fountain_waste_tank_light": {
-        "name": "Waste tank red light"
+        "name": "Waste tank light"
       }
     },
     "media_player": {
@@ -232,13 +244,13 @@
         "name": "Auto flush interval"
       },
       "fountain_water_change_cycle": {
-        "name": "Water change cycle"
+        "name": "Auto water change cycle"
       },
       "fountain_flow_on_minutes": {
-        "name": "Flow on time"
+        "name": "Water flow: on time"
       },
       "fountain_flow_off_minutes": {
-        "name": "Flow pause time"
+        "name": "Water flow: pause time"
       }
     },
     "sensor": {
@@ -437,10 +449,25 @@
         }
       },
       "fountain_next_flush": {
-        "name": "Next flush"
+        "name": "Next tray flush"
       },
       "fountain_last_refill": {
         "name": "Last tray refill"
+      },
+      "controller_firmware": {
+        "name": "Controller firmware"
+      },
+      "cat_last_drink": {
+        "name": "{cat_name} last drink"
+      },
+      "cat_drinks_today": {
+        "name": "{cat_name} drinks today"
+      },
+      "fountain_clean_percent": {
+        "name": "Clean tank level"
+      },
+      "fountain_waste_percent": {
+        "name": "Waste tank level"
       }
     },
     "switch": {
@@ -484,13 +511,13 @@
         "name": "Do-not-disturb"
       },
       "sound_enable": {
-        "name": "Sound enabled"
+        "name": "Voice prompts"
       },
       "feed_sound": {
-        "name": "Feed sound"
+        "name": "Feed-complete sound"
       },
       "system_sound_enable": {
-        "name": "System sound"
+        "name": "System chime"
       },
       "cloud": {
         "name": "Petkit cloud"
@@ -567,7 +594,7 @@
         }
       },
       "fountain_flush_intensity": {
-        "name": "Flush intensity",
+        "name": "Auto flush intensity",
         "state": {
           "gentle": "Gentle",
           "standard": "Standard",

@@ -168,10 +168,14 @@ def _add_entities(
 ) -> None:
     coordinator = entry.runtime_data
     stack = coordinator.data.detected_stack
+    is_fountain = coordinator.data.state.is_fountain
     entities: list[TextEntity] = [
-        KibbleHourRangeText(coordinator, d) for d in HOUR_RANGES if applies_to(Platform.TEXT, d.key, stack)
+        KibbleHourRangeText(coordinator, d)
+        for d in HOUR_RANGES
+        # The camera-side tone window is not the fountain's quiet hours (`KibbleFountainQuietHoursText`).
+        if applies_to(Platform.TEXT, d.key, stack) and not (is_fountain and d.key == "do_not_disturb_hours")
     ]
-    if coordinator.data.state.is_fountain:
+    if is_fountain:
         entities.append(KibbleFountainQuietHoursText(coordinator))
     else:
         entities.extend(

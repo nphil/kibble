@@ -44,6 +44,17 @@ def async_when_data_ready(entry: KibbleConfigEntry, setup: Callable[[], None]) -
         coordinator.async_on_first_data(setup)
 
 
+def _software_version(state: object) -> str:
+    """`"265eda9 (Petkit 456)"` when the firmware reports a real build id, else `"Petkit 456"`.
+
+    `state.firmware` is Petkit's vendor base number, not our firmware; the build id is the
+    Librefeed git hash from `/state` (`"dev"` marks an unstamped local build)."""
+    firmware = getattr(state, "firmware", "") or ""
+    build = getattr(state, "build", "") or ""
+    base = f"Petkit {firmware}".strip()
+    return f"{build} ({base})" if build and build != "dev" else base
+
+
 class KibbleEntity(CoordinatorEntity[KibbleCoordinator]):
     """An entity belonging to one feeder.
 
@@ -72,12 +83,11 @@ class KibbleEntity(CoordinatorEntity[KibbleCoordinator]):
             model=MODEL_FOUNTAIN if is_fountain else MODEL,
             name=device_name,
             serial_number=state.serial,
-            sw_version=state.firmware,
-            # The agent has no web UI of its own, but this is still the right target: it is
-            # the one address that identifies *this* device, and clicking through is a
-            # reasonable way for a user to sanity-check "is this thing even on the network"
-            # (a plain GET against it 200s) independent of Home Assistant.
-            configuration_url=f"http://{host}:{port}",
+            hw_version=getattr(state, "board", None) or None,
+            sw_version=_software_version(state),
+            # The daemon's own status page (`GET /`), the one address that identifies *this*
+            # device: "Visit" on the device page opens it.
+            configuration_url=f"http://{host}:{port}/",
         )
 
     @property

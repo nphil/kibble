@@ -128,6 +128,7 @@ class KibbleWifiSelect(KibbleEntity, SelectEntity):
     """
 
     _attr_translation_key = "wifi"
+    _attr_entity_category = EntityCategory.CONFIG
 
     def __init__(self, coordinator: KibbleCoordinator) -> None:
         super().__init__(coordinator, "wifi")

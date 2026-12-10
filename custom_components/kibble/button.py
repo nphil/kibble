@@ -175,7 +175,6 @@ FOUNTAIN_BUTTONS: tuple[KibbleFountainButtonDescription, ...] = (
         translation_key="fountain_clean_tank_refilled",
         action="clean_tank_refilled",
         action_label="Clean tank refilled",
-        entity_category=EntityCategory.CONFIG,
     ),
 )
 

@@ -249,6 +249,8 @@ def test_fountain_deep_clean_state_and_entities() -> None:
     assert activity_desc.attributes(active_state) == {
         "deep_clean_stage": "soaking",
         "deep_clean_remaining_s": 245,
+        "processor_temperature_c": None,
+        "supply_voltage_v": None,
     }
 
     btn_actions = {d.key: d.action for d in FOUNTAIN_BUTTONS}
@@ -503,7 +505,9 @@ def test_fountain_learned_water_ledger_fields() -> None:
     ):
         assert buttons[key].action == action
         assert buttons[key].entity_registry_enabled_default is not False
-        assert buttons[key].entity_category == "config"
+    assert buttons["fountain_reset_water_calibration"].entity_category == "config"
+    # A routine "I topped up the tank" tap belongs in Controls, not Configuration.
+    assert buttons["fountain_clean_tank_refilled"].entity_category is None
 
 
 def test_fountain_automation_fields_parse() -> None:
@@ -562,3 +566,120 @@ def test_fountain_automation_fields_tolerate_older_firmware() -> None:
     )
     assert g.dnd_from_min is None and g.next_flush is None and g.refills_24h is None
     assert g.alerts == ()
+
+
+def test_activity_sensor_carries_diagnostic_readings_as_attributes() -> None:
+    """The card reads processor temperature / supply voltage from the (enabled) activity
+    sensor because the dedicated diagnostic sensors are disabled by default."""
+    from kibble import sensor
+
+    desc = next(d for d in sensor.FOUNTAIN_SENSORS if d.key == "fountain_activity")
+    f = fountain.FountainState.from_raw(
+        {"soc_temp_c": 45.43, "mcu": {"adc_dc_mv": 12345, "cyc_running": False}}
+    )
+    attrs = desc.attributes(f)
+    assert attrs["processor_temperature_c"] == 45.4
+    assert attrs["supply_voltage_v"] == 12.35
+    assert attrs["deep_clean_stage"] == "idle"
+    empty = desc.attributes(fountain.FountainState.from_raw({}))
+    assert empty["processor_temperature_c"] is None and empty["supply_voltage_v"] is None
+
+
+# --- device page wiring: sections, names, icons, versions --------------------------------------
+
+import json as _json
+from pathlib import Path as _Path
+
+_COMPONENT = _Path(__file__).parent.parent / "custom_components" / "kibble"
+_ICONS = _json.loads((_COMPONENT / "icons.json").read_text())["entity"]
+_STRINGS = _json.loads((_COMPONENT / "strings.json").read_text())["entity"]
+
+
+def test_every_icon_key_names_a_real_translated_entity() -> None:
+    for domain, icons in _ICONS.items():
+        for key in icons:
+            assert key in _STRINGS.get(domain, {}), f"icons.json has {domain}.{key} but strings.json does not"
+
+
+def test_fountain_entities_that_have_no_device_class_icon_get_one() -> None:
+    required = {
+        "button": ["fountain_flush", "fountain_turbo_flush", "fountain_drain", "fountain_refill",
+                   "fountain_clear_alerts", "fountain_reset_cube", "fountain_reset_lift",
+                   "fountain_reset_pump", "fountain_reset_water_calibration",
+                   "fountain_clean_tank_refilled", "hopper_1_full", "hopper_2_full", "hopper_full"],
+        "switch": ["fountain_child_lock", "fountain_auto_flush", "fountain_auto_refill",
+                   "fountain_auto_water_change", "fountain_do_not_disturb", "fountain_beeps",
+                   "fountain_drink_detection", "fountain_heater"],
+        "number": ["fountain_flush_interval", "fountain_water_change_cycle",
+                   "fountain_flow_on_minutes", "fountain_flow_off_minutes"],
+        "select": ["fountain_flow_mode", "fountain_flush_intensity"],
+        "text": ["fountain_quiet_hours"],
+        "sensor": ["fountain_activity", "fountain_clean_level", "fountain_waste_level",
+                   "fountain_clean_percent", "fountain_waste_percent", "fountain_cube_days",
+                   "fountain_next_flush", "fountain_last_refill", "controller_firmware"],
+        "binary_sensor": ["fountain_tray_installed", "fountain_clean_tank_installed",
+                          "fountain_waste_tank_installed", "fountain_problem"],
+    }
+    for domain, keys in required.items():
+        for key in keys:
+            assert _ICONS[domain][key]["default"].startswith("mdi:"), f"{domain}.{key}"
+    # The three "hopper full" buttons must be tellable apart on the device page.
+    assert len({_ICONS["button"][k]["default"] for k in ("hopper_1_full", "hopper_2_full", "hopper_full")}) == 3
+    # Beeps shows a muted speaker when off; tank/tray sensors show a "missing" icon.
+    assert _ICONS["switch"]["fountain_beeps"]["state"]["off"] == "mdi:volume-off"
+    for key in ("fountain_tray_installed", "fountain_clean_tank_installed", "fountain_waste_tank_installed"):
+        assert "off" in _ICONS["binary_sensor"][key]["state"]
+
+
+def test_fountain_names_group_and_use_fountain_wording() -> None:
+    def name(domain: str, key: str) -> str:
+        return _STRINGS[domain][key]["name"]
+
+    # Controls sort together: Deep clean:*, Tray *.
+    assert [name("button", k) for k in ("fountain_deep_clean_start", "fountain_deep_clean_confirm", "fountain_deep_clean_stop")] == [
+        "Deep clean: start", "Deep clean: confirm boiling water added", "Deep clean: stop"]
+    assert all(name("button", k).startswith("Tray ") for k in ("fountain_flush", "fountain_turbo_flush", "fountain_drain", "fountain_refill"))
+    assert "red" not in name("light", "fountain_clean_tank_light").lower()
+    # A fountain has drinks and a controller, not meals and a dispenser.
+    assert name("sensor", "cat_last_drink") == "{cat_name} last drink"
+    assert name("sensor", "cat_drinks_today") == "{cat_name} drinks today"
+    assert name("sensor", "controller_firmware") == "Controller firmware"
+    assert name("image", "last_detection") != name("sensor", "last_detection")
+    # Tank and tray sensors read as physical states, not "Connected".
+    for key, on in (("fountain_tray_installed", "Fitted"), ("fountain_clean_tank_installed", "Seated"), ("fountain_waste_tank_installed", "Seated")):
+        assert _STRINGS["binary_sensor"][key]["state"] == {"on": on, "off": "Removed"}
+
+
+def test_fountain_sensor_sections_and_new_percent_sensors() -> None:
+    from kibble import binary_sensor, sensor
+    from homeassistant.const import EntityCategory
+
+    for key in ("fountain_tray_installed", "fountain_clean_tank_installed", "fountain_waste_tank_installed"):
+        desc = next(d for d in binary_sensor.FOUNTAIN_BINARY_SENSORS if d.key == key)
+        assert desc.device_class is None
+    assert getattr(sensor.KibbleScheduleCardStateSensor, "__attr_entity_category") == EntityCategory.DIAGNOSTIC
+    assert getattr(sensor.KibbleScheduleCardStateSensor, "__attr_entity_registry_enabled_default") is False
+    assert all(d.entity_category == EntityCategory.DIAGNOSTIC for d in sensor.CALIBRATION_SENSORS)
+
+    state = fountain.FountainState.from_raw({"clean_percent": 61, "waste_percent": 12})
+    pct = {d.key: d for d in sensor.FOUNTAIN_SENSORS if d.key.endswith("_percent")}
+    assert pct["fountain_clean_percent"].value(state) == 61
+    assert pct["fountain_waste_percent"].value(state) == 12
+    assert pct["fountain_clean_percent"].native_unit_of_measurement == "%"
+
+
+def test_device_info_versions_and_wifi_section() -> None:
+    from homeassistant.const import EntityCategory
+
+    from kibble import entity, select
+
+    class S:
+        firmware = "456"
+        build = "265eda9"
+
+    assert entity._software_version(S) == "265eda9 (Petkit 456)"
+    S.build = "dev"
+    assert entity._software_version(S) == "Petkit 456"
+    S.build = ""
+    assert entity._software_version(S) == "Petkit 456"
+    assert getattr(select.KibbleWifiSelect, "__attr_entity_category") == EntityCategory.CONFIG
