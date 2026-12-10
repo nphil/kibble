@@ -177,6 +177,9 @@ class FeederState:
     #: Hardware board id reported by `librefeedd` (`"d4sh2"` feeder, `"w7h"` fountain).
     #: Older feeder builds omit `"board"`, so absent defaults to `"d4sh2"`.
     board: str = "d4sh2"
+    #: Librefeed build id (`GET /state`'s top-level `build`, a short git hash); `""` when an
+    #: older firmware does not report it. `firmware` above is Petkit's vendor base number.
+    build: str = ""
     #: Fountain-only drinking verdict (`GET /state`'s `drinking` on `board-w7h`).
     drinking: bool = False
     #: SoC die temperature in °C (`GET /state`'s `soc_temp_c`, when reported).
@@ -248,6 +251,7 @@ class FeederState:
             ),
             raw=data,
             board=str(data.get("board") or "d4sh2"),
+            build=str(data.get("build") or ""),
             drinking=bool(data.get("drinking")),
             soc_temp_c=(
                 float(soc_t)

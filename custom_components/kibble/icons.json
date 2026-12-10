@@ -27,6 +27,33 @@
       },
       "cat_present": {
         "default": "mdi:cat"
+      },
+      "fountain_tray_installed": {
+        "default": "mdi:tray-full",
+        "state": {
+          "off": "mdi:tray-remove"
+        }
+      },
+      "fountain_clean_tank_installed": {
+        "default": "mdi:cup-water",
+        "state": {
+          "off": "mdi:cup-off-outline"
+        }
+      },
+      "fountain_waste_tank_installed": {
+        "default": "mdi:pail-outline",
+        "state": {
+          "off": "mdi:pail-off-outline"
+        }
+      },
+      "fountain_problem": {
+        "default": "mdi:alert-circle-outline",
+        "state": {
+          "off": "mdi:check-circle-outline"
+        }
+      },
+      "fountain_heating": {
+        "default": "mdi:radiator"
       }
     },
     "button": {
@@ -49,10 +76,10 @@
         "default": "mdi:air-filter"
       },
       "hopper_1_full": {
-        "default": "mdi:tray-full"
+        "default": "mdi:numeric-1-box-outline"
       },
       "hopper_2_full": {
-        "default": "mdi:tray-full"
+        "default": "mdi:numeric-2-box-outline"
       },
       "hopper_full": {
         "default": "mdi:tray-full"
@@ -68,6 +95,36 @@
       },
       "fountain_deep_clean_stop": {
         "default": "mdi:stop-circle-outline"
+      },
+      "fountain_flush": {
+        "default": "mdi:water-sync"
+      },
+      "fountain_turbo_flush": {
+        "default": "mdi:flash"
+      },
+      "fountain_drain": {
+        "default": "mdi:water-minus-outline"
+      },
+      "fountain_refill": {
+        "default": "mdi:water-plus-outline"
+      },
+      "fountain_clear_alerts": {
+        "default": "mdi:bell-check-outline"
+      },
+      "fountain_reset_cube": {
+        "default": "mdi:cube-outline"
+      },
+      "fountain_reset_lift": {
+        "default": "mdi:valve"
+      },
+      "fountain_reset_pump": {
+        "default": "mdi:pump"
+      },
+      "fountain_reset_water_calibration": {
+        "default": "mdi:water-percent"
+      },
+      "fountain_clean_tank_refilled": {
+        "default": "mdi:cup-water"
       }
     },
     "image": {
@@ -121,6 +178,18 @@
       },
       "surplus_standard": {
         "default": "mdi:food-off-outline"
+      },
+      "fountain_flush_interval": {
+        "default": "mdi:timer-outline"
+      },
+      "fountain_water_change_cycle": {
+        "default": "mdi:calendar-sync-outline"
+      },
+      "fountain_flow_on_minutes": {
+        "default": "mdi:timer-play-outline"
+      },
+      "fountain_flow_off_minutes": {
+        "default": "mdi:timer-pause-outline"
       }
     },
     "sensor": {
@@ -251,6 +320,53 @@
       },
       "cat_meals_today": {
         "default": "mdi:counter"
+      },
+      "fountain_activity": {
+        "default": "mdi:waves",
+        "state": {
+          "idle": "mdi:sleep",
+          "circulating": "mdi:waves",
+          "refilling": "mdi:water-plus-outline",
+          "draining": "mdi:water-minus-outline",
+          "flushing": "mdi:water-sync",
+          "drinking": "mdi:cat"
+        }
+      },
+      "fountain_clean_level": {
+        "default": "mdi:cup-water",
+        "state": {
+          "empty": "mdi:cup-off-outline"
+        }
+      },
+      "fountain_waste_level": {
+        "default": "mdi:pail-outline",
+        "state": {
+          "full": "mdi:pail-remove-outline"
+        }
+      },
+      "fountain_clean_percent": {
+        "default": "mdi:water-percent"
+      },
+      "fountain_waste_percent": {
+        "default": "mdi:pail-outline"
+      },
+      "fountain_cube_days": {
+        "default": "mdi:cube-outline"
+      },
+      "fountain_next_flush": {
+        "default": "mdi:calendar-clock"
+      },
+      "fountain_last_refill": {
+        "default": "mdi:water-plus-outline"
+      },
+      "controller_firmware": {
+        "default": "mdi:chip"
+      },
+      "cat_last_drink": {
+        "default": "mdi:cup-water"
+      },
+      "cat_drinks_today": {
+        "default": "mdi:counter"
       }
     },
     "select": {
@@ -270,6 +386,12 @@
           "on": "mdi:cctv",
           "off": "mdi:cctv-off"
         }
+      },
+      "fountain_flow_mode": {
+        "default": "mdi:waves"
+      },
+      "fountain_flush_intensity": {
+        "default": "mdi:speedometer"
       }
     },
     "switch": {
@@ -332,6 +454,33 @@
         "state": {
           "off": "mdi:square-outline"
         }
+      },
+      "fountain_child_lock": {
+        "default": "mdi:lock-outline"
+      },
+      "fountain_auto_flush": {
+        "default": "mdi:water-sync"
+      },
+      "fountain_auto_refill": {
+        "default": "mdi:water-plus-outline"
+      },
+      "fountain_auto_water_change": {
+        "default": "mdi:calendar-sync-outline"
+      },
+      "fountain_do_not_disturb": {
+        "default": "mdi:moon-waning-crescent"
+      },
+      "fountain_drink_detection": {
+        "default": "mdi:cat"
+      },
+      "fountain_heater": {
+        "default": "mdi:water-thermometer-outline"
+      },
+      "fountain_beeps": {
+        "default": "mdi:volume-high",
+        "state": {
+          "off": "mdi:volume-off"
+        }
       }
     },
     "text": {
@@ -349,6 +498,9 @@
       },
       "hopper_2_food": {
         "default": "mdi:food-drumstick-outline"
+      },
+      "fountain_quiet_hours": {
+        "default": "mdi:moon-waning-crescent"
       }
     }
   },

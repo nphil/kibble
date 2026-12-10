@@ -123,19 +123,16 @@ FOUNTAIN_BINARY_SENSORS: tuple[KibbleFountainBinarySensorDescription, ...] = (
     KibbleFountainBinarySensorDescription(
         key="fountain_tray_installed",
         translation_key="fountain_tray_installed",
-        device_class=BinarySensorDeviceClass.CONNECTIVITY,
         value=lambda f: f.tray_installed,
     ),
     KibbleFountainBinarySensorDescription(
         key="fountain_clean_tank_installed",
         translation_key="fountain_clean_tank_installed",
-        device_class=BinarySensorDeviceClass.CONNECTIVITY,
         value=lambda f: f.clean_tank_installed,
     ),
     KibbleFountainBinarySensorDescription(
         key="fountain_waste_tank_installed",
         translation_key="fountain_waste_tank_installed",
-        device_class=BinarySensorDeviceClass.CONNECTIVITY,
         value=lambda f: f.waste_tank_installed,
     ),
     KibbleFountainBinarySensorDescription(

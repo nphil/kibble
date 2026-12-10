@@ -196,10 +196,17 @@ _ENABLED_BY_DEFAULT_EXCEPTIONS = {
         "Nitin explicitly asked for the water-level calibration reset to be visible by "
         "default; documented in button.py's FOUNTAIN_BUTTONS comment"
     ),
-    "button.fountain_clean_tank_refilled": (
-        "Nitin explicitly asked for the 'clean tank refilled' tap to be visible by default "
-        "(pouring in through the lid does not trip the float); documented in button.py's "
-        "FOUNTAIN_BUTTONS comment"
+    "select.wifi (KibbleWifiSelect)": (
+        "Nitin asked for the Wi-Fi network picker to stay visible, in the Configuration card "
+        "(a set-once setting, not a control); documented in select.py's KibbleWifiSelect"
+    ),
+    "sensor.bowl_fill_calibration_hopper_1": (
+        "whether hopper 1's bowl-fill score is calibrated decides if bowl readings mean "
+        "anything; a Diagnostic-card fact that stays enabled; documented in sensor.py's "
+        "CALIBRATION_SENSORS comment"
+    ),
+    "sensor.bowl_fill_calibration_hopper_2": (
+        "same as hopper 1; documented in sensor.py's CALIBRATION_SENSORS comment"
     ),
 }
 

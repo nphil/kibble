@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from datetime import datetime
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from homeassistant.components.sensor import (
@@ -186,18 +186,16 @@ class KibbleCalibrationDescription(SensorEntityDescription):
 
 CALIBRATION_STATES = ["measured", "inherited", "uncalibrated"]
 
-# Not `EntityCategory.DIAGNOSTIC`, and enabled by default: unlike `agent_starts`/`firmware`/
-# `ble_firmware` above, this is not forensic/maintenance data about the integration itself --
-# it is the fact that decides whether `bowl_fill`'s reading means anything for THIS hopper's
-# food right now, the same operational tier as `hopper_1_level`/`hopper_2_level` (also plain,
-# enabled-by-default sensors, not diagnostics). Hiding it behind the opt-in Diagnostics
-# section would bury exactly the signal an operator needs right after setup or a food change:
-# an uncalibrated hopper silently makes every portion-based reading of it meaningless, and
-# visibility outside the card and in automations is the whole reason this exists as a sensor.
+# `EntityCategory.DIAGNOSTIC` (it is a maintenance fact, so it belongs in the device page's
+# Diagnostic card, not among the day-to-day sensors) but still enabled by default: it decides
+# whether `bowl_fill`'s reading means anything for THIS hopper's food right now, and an
+# uncalibrated hopper silently makes every portion-based reading of it meaningless. Disabling
+# it would hide exactly the signal an operator needs right after setup or a food change.
 CALIBRATION_SENSORS: tuple[KibbleCalibrationDescription, ...] = (
     KibbleCalibrationDescription(
         key="bowl_fill_calibration_hopper_1",
         translation_key="bowl_fill_calibration_hopper_1",
+        entity_category=EntityCategory.DIAGNOSTIC,
         device_class=SensorDeviceClass.ENUM,
         options=CALIBRATION_STATES,
         hopper=0,
@@ -205,6 +203,7 @@ CALIBRATION_SENSORS: tuple[KibbleCalibrationDescription, ...] = (
     KibbleCalibrationDescription(
         key="bowl_fill_calibration_hopper_2",
         translation_key="bowl_fill_calibration_hopper_2",
+        entity_category=EntityCategory.DIAGNOSTIC,
         device_class=SensorDeviceClass.ENUM,
         options=CALIBRATION_STATES,
         hopper=1,
@@ -238,6 +237,22 @@ def _epoch_to_iso(seconds: int | None) -> str | None:
 
 
 FOUNTAIN_SENSORS: tuple[KibbleFountainSensorDescription, ...] = (
+    KibbleFountainSensorDescription(
+        key="fountain_clean_percent",
+        translation_key="fountain_clean_percent",
+        native_unit_of_measurement=PERCENTAGE,
+        state_class=SensorStateClass.MEASUREMENT,
+        suggested_display_precision=0,
+        value=lambda f: f.clean_percent,
+    ),
+    KibbleFountainSensorDescription(
+        key="fountain_waste_percent",
+        translation_key="fountain_waste_percent",
+        native_unit_of_measurement=PERCENTAGE,
+        state_class=SensorStateClass.MEASUREMENT,
+        suggested_display_precision=0,
+        value=lambda f: f.waste_percent,
+    ),
     KibbleFountainSensorDescription(
         key="fountain_clean_level",
         translation_key="fountain_clean_level",
@@ -287,6 +302,10 @@ FOUNTAIN_SENSORS: tuple[KibbleFountainSensorDescription, ...] = (
         attributes=lambda f: {
             "deep_clean_stage": f.deep_clean_stage,
             "deep_clean_remaining_s": f.deep_clean_remaining_s,
+            # The processor-temperature and supply-voltage sensors are diagnostic and
+            # disabled by default; the card's Settings drawer reads these copies instead.
+            "processor_temperature_c": f.soc_temp_c,
+            "supply_voltage_v": f.dc_voltage_v,
         },
     ),
     KibbleFountainSensorDescription(
@@ -354,7 +373,13 @@ def _add_entities(
             KibbleFountainSensor(coordinator, d) for d in FOUNTAIN_SENSORS
         ]
         entities.extend(
-            KibbleSensor(coordinator, d)
+            KibbleSensor(
+                coordinator,
+                # The fountain has no dispenser: its second firmware is the Telink controller.
+                replace(d, translation_key="controller_firmware")
+                if d.key == "ble_firmware"
+                else d,
+            )
             for d in SENSORS
             if d.key in _FOUNTAIN_SHARED_SENSOR_KEYS
         )
@@ -462,7 +487,12 @@ class KibbleFountainSensor(KibbleEntity, SensorEntity):
     @property
     def extra_state_attributes(self) -> dict[str, Any] | None:
         hook = self.entity_description.attributes
-        return hook(self.coordinator.data.fountain) if hook is not None else None
+        attrs = hook(self.coordinator.data.fountain) if hook is not None else None
+        if self.entity_description.key == "fountain_activity":
+            # Same reason as above: the diagnostic firmware sensor is disabled by default.
+            firmware = getattr(self.coordinator.data.state, "firmware", "") or None
+            attrs = {**(attrs or {}), "firmware": firmware}
+        return attrs
 
 
 class KibbleHopperRemainingSensor(KibbleEntity, SensorEntity):
@@ -702,6 +732,10 @@ class KibbleScheduleCardStateSensor(KibbleEntity, SensorEntity):
     """
 
     _attr_translation_key = "schedule_card_state"
+    # An internal payload for the schedule card's adapter, not something to read on the
+    # device page.
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_entity_registry_enabled_default = False
 
     def __init__(self, coordinator) -> None:
         super().__init__(coordinator, "schedule_card_state")
@@ -887,6 +921,9 @@ class KibbleCatLastMealSensor(KibbleEntity, SensorEntity):
 
     def __init__(self, coordinator: KibbleCoordinator, cat_name: str) -> None:
         super().__init__(coordinator, f"cat_last_meal_{slugify(cat_name)}")
+        if coordinator.data.state.is_fountain:
+            # A fountain has drinks, not meals; the unique_id stays as it was.
+            self._attr_translation_key = "cat_last_drink"
         self._cat_name = cat_name
         self._attr_translation_placeholders = {"cat_name": _cat_display_name(cat_name)}
 
@@ -907,6 +944,8 @@ class KibbleCatMealsTodaySensor(KibbleEntity, SensorEntity):
 
     def __init__(self, coordinator: KibbleCoordinator, cat_name: str) -> None:
         super().__init__(coordinator, f"cat_meals_today_{slugify(cat_name)}")
+        if coordinator.data.state.is_fountain:
+            self._attr_translation_key = "cat_drinks_today"
         self._cat_name = cat_name
         self._attr_translation_placeholders = {"cat_name": _cat_display_name(cat_name)}
 
