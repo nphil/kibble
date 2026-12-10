@@ -56,6 +56,9 @@
       },
       "fountain_heating": {
         "name": "Heating"
+      },
+      "fountain_problem": {
+        "name": "Problem"
       }
     },
     "button": {
@@ -124,6 +127,9 @@
       },
       "fountain_clean_tank_refilled": {
         "name": "Clean tank refilled"
+      },
+      "fountain_clear_alerts": {
+        "name": "Clear alerts"
       }
     },
     "event": {
@@ -227,6 +233,12 @@
       },
       "fountain_water_change_cycle": {
         "name": "Water change cycle"
+      },
+      "fountain_flow_on_minutes": {
+        "name": "Flow on time"
+      },
+      "fountain_flow_off_minutes": {
+        "name": "Flow pause time"
       }
     },
     "sensor": {
@@ -423,6 +435,12 @@
             "name": "Error"
           }
         }
+      },
+      "fountain_next_flush": {
+        "name": "Next flush"
+      },
+      "fountain_last_refill": {
+        "name": "Last tray refill"
       }
     },
     "switch": {
@@ -502,10 +520,16 @@
         "name": "Auto refill"
       },
       "fountain_do_not_disturb": {
-        "name": "Do-not-disturb"
+        "name": "Quiet hours"
       },
       "fountain_drink_detection": {
         "name": "Drinking detection"
+      },
+      "fountain_auto_water_change": {
+        "name": "Auto water change"
+      },
+      "fountain_beeps": {
+        "name": "Beeps"
       }
     },
     "select": {
@@ -538,6 +562,7 @@
         "state": {
           "off": "Off",
           "smart": "Smart",
+          "intermittent": "Intermittent",
           "continuous": "Continuous"
         }
       },
@@ -565,6 +590,9 @@
       },
       "hopper_2_food": {
         "name": "Hopper 2 food"
+      },
+      "fountain_quiet_hours": {
+        "name": "Quiet hours times"
       }
     }
   },

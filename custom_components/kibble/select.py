@@ -94,7 +94,6 @@ class KibbleFountainFlushIntensitySelect(KibbleEntity, SelectEntity):
 
     _attr_translation_key = "fountain_flush_intensity"
     _attr_entity_category = EntityCategory.CONFIG
-    _attr_entity_registry_enabled_default = False
 
     def __init__(self, coordinator: KibbleCoordinator) -> None:
         super().__init__(coordinator, "fountain_flush_intensity")

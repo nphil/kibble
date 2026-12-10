@@ -207,7 +207,6 @@ _FOUNTAIN_SHARED_SWITCH_KEYS = frozenset(
         "time_display",
         "camera",
         "light_mode",
-        "sound_enable",
         "system_sound_enable",
         "smart_frame",
         "detection_overlay",
@@ -224,13 +223,15 @@ class KibbleFountainSwitchDescription(SwitchEntityDescription):
     value: Callable[[FountainState], bool | None]
 
 
+# Auto flush / auto refill / auto water change / quiet hours / beeps are enabled by default:
+# the fountain card's "Automatic care" section and the user read and flip them directly
+# (documented exceptions to house rule 4 in tests/test_entity_platform_rules.py).
 FOUNTAIN_CONFIG_SWITCHES: tuple[KibbleFountainSwitchDescription, ...] = (
     KibbleFountainSwitchDescription(
         key="fountain_auto_flush",
         translation_key="fountain_auto_flush",
         setting_key="auto_flush",
         entity_category=EntityCategory.CONFIG,
-        entity_registry_enabled_default=False,
         value=lambda f: f.auto_flush,
     ),
     KibbleFountainSwitchDescription(
@@ -238,7 +239,6 @@ FOUNTAIN_CONFIG_SWITCHES: tuple[KibbleFountainSwitchDescription, ...] = (
         translation_key="fountain_auto_refill",
         setting_key="auto_refill",
         entity_category=EntityCategory.CONFIG,
-        entity_registry_enabled_default=False,
         value=lambda f: f.auto_refill,
     ),
     KibbleFountainSwitchDescription(
@@ -246,8 +246,23 @@ FOUNTAIN_CONFIG_SWITCHES: tuple[KibbleFountainSwitchDescription, ...] = (
         translation_key="fountain_do_not_disturb",
         setting_key="do_not_disturb",
         entity_category=EntityCategory.CONFIG,
-        entity_registry_enabled_default=False,
         value=lambda f: f.do_not_disturb,
+    ),
+    KibbleFountainSwitchDescription(
+        key="fountain_auto_water_change",
+        translation_key="fountain_auto_water_change",
+        setting_key="auto_water_change",
+        entity_category=EntityCategory.CONFIG,
+        value=lambda f: f.auto_water_change,
+    ),
+    # The fountain's own beeps (`sound_enable` in `GET /state`), not the feeder-style
+    # `/config` switch of the same name.
+    KibbleFountainSwitchDescription(
+        key="fountain_beeps",
+        translation_key="fountain_beeps",
+        setting_key="sound_enable",
+        entity_category=EntityCategory.CONFIG,
+        value=lambda f: f.sound_enable,
     ),
     KibbleFountainSwitchDescription(
         key="fountain_drink_detection",

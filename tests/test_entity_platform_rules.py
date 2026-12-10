@@ -144,6 +144,8 @@ def _all_facts() -> list[EntityFact]:
     facts.append(_fact_from_class("number", number.KibbleFountainTargetTempNumber))
     facts.append(_fact_from_class("number", number.KibbleFountainFlushIntervalNumber))
     facts.append(_fact_from_class("number", number.KibbleFountainWaterChangeCycleNumber))
+    facts.append(_fact_from_class("number", number.KibbleFountainFlowOnNumber))
+    facts.append(_fact_from_class("number", number.KibbleFountainFlowOffNumber))
     facts.append(_fact_from_class("button", button.KibbleCancelButton))
     facts.append(_fact_from_class("select", select.KibbleWifiSelect))
     facts.append(_fact_from_class("select", select.KibbleFountainFlowModeSelect))
@@ -177,6 +179,19 @@ _ENABLED_BY_DEFAULT_EXCEPTIONS = {
         "same reasoning as detection_overlay above -- it narrows what that overlay draws "
         "while the user is watching it, so it has to be reachable next to it"
     ),
+    # Automatic care: the card's "Automatic care" section and the user read/flip these directly
+    # (documented in the fountain entries of switch.py / number.py / select.py).
+    "switch.fountain_auto_flush": "automatic care control the user flips directly; enabled on purpose",
+    "switch.fountain_auto_refill": "automatic care control the user flips directly; enabled on purpose",
+    "switch.fountain_auto_water_change": "automatic care control the user flips directly; enabled on purpose",
+    "switch.fountain_do_not_disturb": "quiet hours switch the user flips directly; enabled on purpose",
+    "switch.fountain_beeps": "beeps on/off the user flips directly; enabled on purpose",
+    "number.fountain_flush_interval (KibbleFountainFlushIntervalNumber)": "automatic care value shown in the card; enabled on purpose",
+    "number.fountain_water_change_cycle (KibbleFountainWaterChangeCycleNumber)": "automatic care value shown in the card; enabled on purpose",
+    "number.fountain_flow_on_minutes (KibbleFountainFlowOnNumber)": "intermittent-flow rhythm shown in the card; enabled on purpose",
+    "number.fountain_flow_off_minutes (KibbleFountainFlowOffNumber)": "intermittent-flow rhythm shown in the card; enabled on purpose",
+    "select.fountain_flush_intensity (KibbleFountainFlushIntensitySelect)": "automatic care value shown in the card; enabled on purpose",
+    "button.fountain_clear_alerts": "the one-tap way to dismiss a fountain alert; shown in the card's alert banner",
     "button.fountain_reset_water_calibration": (
         "Nitin explicitly asked for the water-level calibration reset to be visible by "
         "default; documented in button.py's FOUNTAIN_BUTTONS comment"

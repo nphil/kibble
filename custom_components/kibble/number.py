@@ -52,6 +52,7 @@ from .const import (
     HOPPER_BOTH,
     MAX_AMOUNT,
     MAX_DETECT_INTERVAL_S,
+    MAX_FOUNTAIN_FLOW_MINUTES,
     MAX_FOUNTAIN_FLUSH_INTERVAL_H,
     MAX_FOUNTAIN_TARGET_TEMP_C,
     MAX_FOUNTAIN_WATER_CHANGE_DAYS,
@@ -59,6 +60,7 @@ from .const import (
     MAX_SURPLUS_STANDARD,
     MIN_AMOUNT,
     MIN_DETECT_INTERVAL_S,
+    MIN_FOUNTAIN_FLOW_MINUTES,
     MIN_FOUNTAIN_FLUSH_INTERVAL_H,
     MIN_FOUNTAIN_TARGET_TEMP_C,
     MIN_FOUNTAIN_WATER_CHANGE_DAYS,
@@ -175,6 +177,8 @@ def _add_entities(
             KibbleFountainTargetTempNumber(coordinator),
             KibbleFountainFlushIntervalNumber(coordinator),
             KibbleFountainWaterChangeCycleNumber(coordinator),
+            KibbleFountainFlowOnNumber(coordinator),
+            KibbleFountainFlowOffNumber(coordinator),
         ]
         fountain_entities.extend(
             KibbleSettingNumber(coordinator, d)
@@ -237,7 +241,6 @@ class KibbleFountainFlushIntervalNumber(KibbleEntity, NumberEntity):
     _attr_native_step = 1
     _attr_mode = NumberMode.BOX
     _attr_entity_category = EntityCategory.CONFIG
-    _attr_entity_registry_enabled_default = False
 
     def __init__(self, coordinator) -> None:
         super().__init__(coordinator, "fountain_flush_interval")
@@ -266,7 +269,6 @@ class KibbleFountainWaterChangeCycleNumber(KibbleEntity, NumberEntity):
     _attr_native_step = 1
     _attr_mode = NumberMode.BOX
     _attr_entity_category = EntityCategory.CONFIG
-    _attr_entity_registry_enabled_default = False
 
     def __init__(self, coordinator) -> None:
         super().__init__(coordinator, "fountain_water_change_cycle")
@@ -283,6 +285,54 @@ class KibbleFountainWaterChangeCycleNumber(KibbleEntity, NumberEntity):
             )
         except KibbleError as err:
             raise_agent_action_failed("Set water change cycle", err)
+
+
+class _KibbleFountainFlowMinutesNumber(KibbleEntity, NumberEntity):
+    """Minutes of the fountain's intermittent flow rhythm (flowing / paused). Only used while
+    the flow mode is `intermittent` (or `smart` with the camera's pet detection off)."""
+
+    _attr_native_unit_of_measurement = UnitOfTime.MINUTES
+    _attr_native_min_value = MIN_FOUNTAIN_FLOW_MINUTES
+    _attr_native_max_value = MAX_FOUNTAIN_FLOW_MINUTES
+    _attr_native_step = 1
+    _attr_mode = NumberMode.BOX
+    _attr_entity_category = EntityCategory.CONFIG
+
+    _setting_key: str
+    _action_label: str
+
+    @property
+    def native_value(self) -> float | None:
+        val = getattr(self.coordinator.data.fountain, self._setting_key)
+        return float(val) if val is not None else None
+
+    async def async_set_native_value(self, value: float) -> None:
+        try:
+            await self.coordinator.async_set_fountain_setting(self._setting_key, int(round(value)))
+        except KibbleError as err:
+            raise_agent_action_failed(self._action_label, err)
+
+
+class KibbleFountainFlowOnNumber(_KibbleFountainFlowMinutesNumber):
+    """Minutes the water flows in intermittent mode (`flow_on_min`)."""
+
+    _attr_translation_key = "fountain_flow_on_minutes"
+    _setting_key = "flow_on_min"
+    _action_label = "Set flow on time"
+
+    def __init__(self, coordinator) -> None:
+        super().__init__(coordinator, "fountain_flow_on_minutes")
+
+
+class KibbleFountainFlowOffNumber(_KibbleFountainFlowMinutesNumber):
+    """Minutes the water rests in intermittent mode (`flow_off_min`)."""
+
+    _attr_translation_key = "fountain_flow_off_minutes"
+    _setting_key = "flow_off_min"
+    _action_label = "Set flow pause time"
+
+    def __init__(self, coordinator) -> None:
+        super().__init__(coordinator, "fountain_flow_off_minutes")
 
 
 class KibbleFeedAmount(KibbleEntity, NumberEntity, RestoreEntity):

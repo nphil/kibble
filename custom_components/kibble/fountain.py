@@ -28,7 +28,7 @@ ACTIVITIES: tuple[str, ...] = (
     "flushing",
     "drinking",
 )
-FLOW_MODES: tuple[str, ...] = ("off", "smart", "continuous")
+FLOW_MODES: tuple[str, ...] = ("off", "smart", "intermittent", "continuous")
 FLUSH_INTENSITIES: tuple[str, ...] = ("gentle", "standard", "turbo")
 
 _FLUSH_INTENSITY_ALIASES: dict[str, str] = {
@@ -47,6 +47,15 @@ _FLUSH_INTENSITY_ALIASES: dict[str, str] = {
     "strong": "turbo",
     "high": "turbo",
     "2": "turbo",
+}
+
+# Plain-language sentence for each alert code the fountain firmware can raise
+# (`GET /state` -> `alerts`). Shown by `binary_sensor.fountain_problem`.
+ALERT_MESSAGES: dict[str, str] = {
+    "refill_timeout": "The tray did not fill. Check the clean tank and its hose.",
+    "refill_frequent": "The tray keeps needing water. Check for a leak.",
+    "lift_fault": "The drain valve did not move.",
+    "pump_fault": "The fountain pump is not running. It may be blocked.",
 }
 
 _CLEAN_PERCENT_BY_LEVEL: dict[str, int] = {
@@ -69,7 +78,7 @@ _FLOW_MODE_ALIASES: dict[str, str] = {
     "paused": "off",
     "smart": "smart",
     "1": "smart",
-    "intermittent": "smart",
+    "intermittent": "intermittent",
     "continuous": "continuous",
     "flow": "continuous",
     "normal": "continuous",
@@ -107,6 +116,36 @@ def _as_bool(value: Any) -> bool | None:
         if low in ("0", "false", "off", "no"):
             return False
     return None
+
+
+def _as_epoch(value: Any) -> int | None:
+    """A unix-seconds timestamp, or None for null / absent / non-positive."""
+    num = _as_int(value)
+    return num if num is not None and num > 0 else None
+
+
+def _as_minute_of_day(value: Any) -> int | None:
+    num = _as_int(value)
+    return num if num is not None and 0 <= num <= 1439 else None
+
+
+def _as_str(value: Any) -> str | None:
+    return value.strip().lower() if isinstance(value, str) and value.strip() else None
+
+
+def _parse_alerts(value: Any) -> tuple[str, ...]:
+    if not isinstance(value, (list, tuple)):
+        return ()
+    return tuple(a for a in (_as_str(item) for item in value) if a)
+
+
+def alert_message(alerts: tuple[str, ...]) -> str | None:
+    """One plain sentence per active alert, joined; unknown codes are described generically."""
+    if not alerts:
+        return None
+    return " ".join(
+        ALERT_MESSAGES.get(code, f"The fountain reported a problem ({code}).") for code in alerts
+    )
 
 
 def _hall_at(hall: Any, index: int) -> int | None:
@@ -241,6 +280,21 @@ class FountainState:
     waste_ml: int | None = None
     tray_ml: int | None = None
     water_calibration: dict[str, Any] | None = None
+    flow_on_min: int | None = None
+    flow_off_min: int | None = None
+    auto_water_change: bool | None = None
+    dnd_from_min: int | None = None
+    dnd_till_min: int | None = None
+    quiet_now: bool | None = None
+    sound_enable: bool | None = None
+    last_refill: int | None = None
+    last_flush: int | None = None
+    next_flush: int | None = None
+    flush_waiting: str | None = None
+    refill_waiting: str | None = None
+    refill_paused_until: int | None = None
+    refills_24h: int | None = None
+    alerts: tuple[str, ...] = ()
 
     @classmethod
     def from_raw(
@@ -398,6 +452,9 @@ class FountainState:
         )
         deep_clean_remaining_s = max(0, _as_int(raw.get("deep_clean_remaining_s")) or 0)
 
+        automation = raw.get("automation") if isinstance(raw.get("automation"), dict) else {}
+        refills_24h = _as_int(automation.get("refills_24h"))
+
         return cls(
             clean_level=clean_level,
             clean_percent=clean_pct,
@@ -434,6 +491,21 @@ class FountainState:
             waste_ml=waste_ml,
             tray_ml=tray_ml,
             water_calibration=water_calibration,
+            flow_on_min=_as_int(raw.get("flow_on_min")),
+            flow_off_min=_as_int(raw.get("flow_off_min")),
+            auto_water_change=_as_bool(raw.get("auto_water_change")),
+            dnd_from_min=_as_minute_of_day(raw.get("dnd_from_min")),
+            dnd_till_min=_as_minute_of_day(raw.get("dnd_till_min")),
+            quiet_now=_as_bool(raw.get("quiet_now")),
+            sound_enable=_as_bool(raw.get("sound_enable")),
+            last_refill=_as_epoch(automation.get("last_refill")),
+            last_flush=_as_epoch(automation.get("last_flush")),
+            next_flush=_as_epoch(automation.get("next_flush")),
+            flush_waiting=_as_str(automation.get("flush_waiting")),
+            refill_waiting=_as_str(automation.get("refill_waiting")),
+            refill_paused_until=_as_epoch(automation.get("refill_paused_until")),
+            refills_24h=max(0, refills_24h) if refills_24h is not None else None,
+            alerts=_parse_alerts(raw.get("alerts")),
         )
 
 

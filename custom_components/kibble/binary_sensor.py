@@ -18,7 +18,7 @@ from homeassistant.util import dt as dt_util, slugify
 
 from .coordinator import KibbleConfigEntry, KibbleCoordinator
 from .entity import KibbleEntity, async_when_data_ready
-from .fountain import FountainState
+from .fountain import FountainState, alert_message
 from .stacks import applies_to
 
 # Read-only, coordinator-backed: nothing here writes to the device. See coordinator.py's
@@ -110,6 +110,7 @@ class KibbleFountainBinarySensorDescription(BinarySensorEntityDescription):
     """A fountain binary sensor and how to read it from `FountainState`."""
 
     value: Callable[[FountainState], bool | None]
+    attributes: Callable[[FountainState], dict[str, Any]] | None = None
 
 
 FOUNTAIN_BINARY_SENSORS: tuple[KibbleFountainBinarySensorDescription, ...] = (
@@ -145,6 +146,15 @@ FOUNTAIN_BINARY_SENSORS: tuple[KibbleFountainBinarySensorDescription, ...] = (
         entity_registry_enabled_default=False,
         value=lambda f: f.heating,
     ),
+    # On while the fountain reports at least one alert (clear them with the "Clear alerts"
+    # button). Enabled by default -- it is the one thing the card's alert banner reads.
+    KibbleFountainBinarySensorDescription(
+        key="fountain_problem",
+        translation_key="fountain_problem",
+        device_class=BinarySensorDeviceClass.PROBLEM,
+        value=lambda f: bool(f.alerts),
+        attributes=lambda f: {"alerts": list(f.alerts), "message": alert_message(f.alerts)},
+    ),
 )
 
 
@@ -164,6 +174,11 @@ class KibbleFountainBinarySensor(KibbleEntity, BinarySensorEntity):
     @property
     def is_on(self) -> bool | None:
         return self.entity_description.value(self.coordinator.data.fountain)
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        hook = self.entity_description.attributes
+        return hook(self.coordinator.data.fountain) if hook is not None else None
 
 
 def _add_entities(
