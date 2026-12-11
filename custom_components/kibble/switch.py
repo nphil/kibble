@@ -288,6 +288,13 @@ class KibbleFountainSettingSwitch(KibbleEntity, SwitchEntity):
     def is_on(self) -> bool | None:
         return self.entity_description.value(self.coordinator.data.fountain)
 
+    @property
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        # Whether the quiet window is in force right now (`quiet_now` in `GET /state`).
+        if self.entity_description.key != "fountain_do_not_disturb":
+            return None
+        return {"quiet_now": self.coordinator.data.fountain.quiet_now}
+
     async def async_turn_on(self, **kwargs: Any) -> None:
         await self._async_write(True)
 

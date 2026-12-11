@@ -483,6 +483,14 @@
         }
       }
     },
+    "time": {
+      "fountain_quiet_from": {
+        "default": "mdi:weather-night"
+      },
+      "fountain_quiet_until": {
+        "default": "mdi:weather-sunset-up"
+      }
+    },
     "text": {
       "detection_hours": {
         "default": "mdi:clock-time-eight-outline"
@@ -498,9 +506,6 @@
       },
       "hopper_2_food": {
         "default": "mdi:food-drumstick-outline"
-      },
-      "fountain_quiet_hours": {
-        "default": "mdi:moon-waning-crescent"
       }
     }
   },

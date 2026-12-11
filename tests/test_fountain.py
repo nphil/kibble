@@ -206,7 +206,7 @@ def test_fountain_translations_present_and_synced() -> None:
             "fountain_flow_on_minutes",
             "fountain_flow_off_minutes",
         ],
-        "text": ["fountain_quiet_hours"],
+        "time": ["fountain_quiet_from", "fountain_quiet_until"],
     }
     for domain, keys in expected.items():
         for key in keys:
@@ -613,7 +613,7 @@ def test_fountain_entities_that_have_no_device_class_icon_get_one() -> None:
         "number": ["fountain_flush_interval", "fountain_water_change_cycle",
                    "fountain_flow_on_minutes", "fountain_flow_off_minutes"],
         "select": ["fountain_flow_mode", "fountain_flush_intensity"],
-        "text": ["fountain_quiet_hours"],
+        "time": ["fountain_quiet_from", "fountain_quiet_until"],
         "sensor": ["fountain_activity", "fountain_clean_level", "fountain_waste_level",
                    "fountain_clean_percent", "fountain_waste_percent", "fountain_cube_days",
                    "fountain_next_flush", "fountain_last_refill", "controller_firmware"],

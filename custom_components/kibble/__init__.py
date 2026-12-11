@@ -128,6 +128,7 @@ PLATFORMS: list[Platform] = [
     Platform.SENSOR,
     Platform.SWITCH,
     Platform.TEXT,
+    Platform.TIME,
 ]
 
 # Config-entry-only integration; `async_setup` below still exists to register the process-
