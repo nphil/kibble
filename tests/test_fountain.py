@@ -66,7 +66,8 @@ def test_fountain_state_parses_w7h_mcu_corpus_snapshot() -> None:
     assert state.flow_mode == "smart"
     assert state.drinking is False
     assert state.tray_installed is True
-    assert state.clean_tank_installed is True
+    # No hardware tells whether the clean tank is seated; hall[2]/[3] are the waste tank's lock.
+    assert state.clean_tank_installed is None
     assert state.waste_tank_installed is True
     assert state.child_lock is False
     assert state.heater_installed is False
@@ -114,7 +115,7 @@ def test_fountain_state_drained_tray_does_not_report_clean_tank_empty() -> None:
         }
     )
     assert drained_tray.clean_level == "full"
-    assert drained_tray.clean_tank_installed is True
+    assert drained_tray.clean_tank_installed is None
 
 
 def test_fountain_state_empty_clean_tank_and_optional_heater() -> None:
@@ -135,7 +136,7 @@ def test_fountain_state_empty_clean_tank_and_optional_heater() -> None:
     assert state.clean_level == "empty"
     assert state.clean_percent == 0
     assert state.clean_liters == 0.0
-    assert state.clean_tank_installed is False
+    assert state.clean_tank_installed is None
     assert state.waste_tank_installed is False
     assert state.heater_installed is True
     assert state.heater_enabled is True

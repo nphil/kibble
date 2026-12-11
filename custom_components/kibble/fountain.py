@@ -361,12 +361,9 @@ class FountainState:
             if tray_h is not None:
                 tray_installed = tray_h == 1
 
+        # No sensor tells whether the clean tank is seated (a removed tank reads like a full one,
+        # 2026-12-11); hall[2]/[3] are the WASTE tank's lock lever. Only a firmware value counts.
         clean_installed = _as_bool(raw.get("clean_tank_installed"))
-        if clean_installed is None:
-            l_lock = _hall_at(hall, 2)
-            r_lock = _hall_at(hall, 3)
-            if l_lock is not None and r_lock is not None:
-                clean_installed = l_lock == 1 and r_lock == 1
 
         waste_installed = _as_bool(raw.get("waste_tank_installed"))
         if waste_installed is None:
