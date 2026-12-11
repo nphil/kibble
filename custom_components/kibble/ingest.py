@@ -112,6 +112,7 @@ class IdentityEngine:
         self.built_gen: int | None = None
         # Milliseconds the last full rebuild spent in each stage, for `learning.py`'s log line.
         self.timings: dict[str, int] = {}
+        self.rebuild_errors: dict[str, str] = {}
 
     @property
     def backend(self) -> str:
@@ -141,7 +142,8 @@ class IdentityEngine:
             status = self._dino.status
             out["dino"] = {
                 "available": status.available,
-                "reason_unavailable": None if status.available else status.error,
+                # DINO's own error is shown even while a stale model still answers
+                "reason_unavailable": status.error,
                 "photos_embedded": status.embedded,
                 "photos_total": status.total,
             }
@@ -176,23 +178,46 @@ class IdentityEngine:
         return None if self._coral is None else self._coral.stats
 
     async def async_rebuild(self, gen: int | None = None) -> str | None:
-        """Both recognizers, histogram first, then (if configured) CoralHub's -- what a pass of
-        the learning job runs. `gen` is the training generation being built from, remembered as
-        `built_gen` once everything succeeded. Returns why CoralHub could not be reached (the
-        learning job reports it and tries again), or `None`: built, or not configured.
-        Start-up calls the two halves separately instead (`__init__.py`'s
+        """Every recognizer, histogram first, then (if configured) CoralHub's and DINOv3's --
+        what a pass of the learning job runs. The stages are isolated from each other: one that
+        fails is recorded in `rebuild_errors` (stage -> plain text; shown by
+        `recognizer_summary`) and the others still build. The pass counts as built when the
+        PRIMARY recognizer did: CoralHub's when configured (its failure is returned, so the
+        learning job retries), else the histogram. `gen` is the training generation, remembered
+        as `built_gen` then. Returns that primary error, or `None`.
+        Start-up calls the halves separately instead (`__init__.py`'s
         `_async_finish_setup`), because they cost very different things."""
         async with self._build_lock:
+            errors: dict[str, str] = {}
             started = time.perf_counter()
-            await self._build_histogram()
+            try:
+                await self._build_histogram()
+            except Exception as err:  # noqa: BLE001 -- the legacy fallback must not stop the rest
+                _LOGGER.warning("Building the histogram recognizer failed: %s", err, exc_info=True)
+                errors["histogram"] = str(err) or type(err).__name__
             timings = {"histogram_ms": round((time.perf_counter() - started) * 1000)}
-            error = await self._build_coral()
+            try:
+                coral_error = await self._build_coral()
+            except Exception as err:  # noqa: BLE001
+                _LOGGER.warning("Building the CoralHub recognizer failed: %s", err, exc_info=True)
+                coral_error = str(err) or type(err).__name__
+            if coral_error is not None:
+                errors["coral"] = coral_error
             if self._coral is not None:
                 timings.update({f"coral_{stage}": ms for stage, ms in self._coral.timings.items()})
-            await self._build_dino()
+            try:
+                await self._build_dino()
+            except Exception as err:  # noqa: BLE001
+                _LOGGER.warning("Building the DINOv3 recognizer failed: %s", err, exc_info=True)
+                errors["dino"] = str(err) or type(err).__name__
             if self._dino is not None:
+                if self._dino.error is not None:
+                    errors.setdefault("dino", self._dino.error)
                 timings.update({f"dino_{stage}": ms for stage, ms in self._dino.timings.items()})
             self.timings = timings
+            self.rebuild_errors = errors
+            primary = "coral" if self._coral is not None else "histogram"
+            error = errors.get(primary)
             if error is None:
                 self.built_gen = gen
             return error
@@ -578,7 +603,12 @@ class Ingestor:
             active_uid = self._local_recorder.active_uid
             if active_uid is not None and active_uid not in live_open_uids:
                 await self._local_recorder.finish_recording(active_uid, keep=False)
+        # The device keeps feeds longer than retention; the purge deletes them hourly, so
+        # anything older than the cutoff would be re-inserted as "new" every time.
+        feed_cutoff = self.coordinator.retention_cutoff() if feeds and self.coordinator is not None else 0
         for feed in feeds:
+            if feed.ts < feed_cutoff:
+                continue
             try:
                 await self._ingest_feed(feed)
             except Exception:  # noqa: BLE001

@@ -1266,6 +1266,8 @@ class KibbleCoordinator(DataUpdateCoordinator[KibbleData]):
         back into two per-food rates, so it would teach neither bucket anything trustworthy. Any
         bracket already in flight is superseded (poisoned, never learned from) by this feed's
         own dispense landing before that bracket's own window closes."""
+        if time.time() - feed.ts > bowl_fill.EXPIRE_SECONDS:
+            return  # a fresh dispense is never this old when first seen: a re-listed old feed
         baseline = self._bowl_fill_estimate[0] if self._bowl_fill_estimate is not None else self._bowl_fill_last_measured
         if baseline is None:
             return  # nothing measured yet at all -- no floor to add portions onto

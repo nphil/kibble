@@ -29,8 +29,8 @@ import numpy as np
 import pytest
 
 from kibble import coral_identity, identity
-from kibble.api import DetectionEvent, KibbleError, OtherSubjectSample, Sample
-from kibble.ingest import RECLASSIFY_MAX_CONSECUTIVE_FAILURES, IdentityEngine, Ingestor, event_uid
+from kibble.api import DetectionEvent, FeedRecord, KibbleError, OtherSubjectSample, Sample
+from kibble.ingest import RECLASSIFY_MAX_CONSECUTIVE_FAILURES, IdentityEngine, Ingestor, event_uid, feed_uid
 from kibble.store import _SyncStore, _utc_date, resolve_asset_path
 
 
@@ -589,7 +589,7 @@ async def test_built_gen_is_recorded_only_when_every_stage_succeeded() -> None:
     assert engine.built_gen == 5
 
 
-async def test_a_failing_histogram_build_raises_leaves_built_gen_alone_and_frees_the_build_lock() -> None:
+async def test_a_failing_histogram_build_does_not_stop_the_primary_and_is_recorded() -> None:
     class _FlakyStore(_RebuildStore):
         broken = False
 
@@ -599,18 +599,30 @@ async def test_a_failing_histogram_build_raises_leaves_built_gen_alone_and_frees
             return await super().async_all_training_features()
 
     store = _FlakyStore()
-    engine = IdentityEngine(_FakeHass(), store)
-    await engine.async_rebuild(gen=1)
+    coral = _RebuildCoral()
+    engine = IdentityEngine(_FakeHass(), store, coral=coral)
+    assert await engine.async_rebuild(gen=1) is None
 
     store.broken = True
-    with pytest.raises(RuntimeError, match="the store is closing"):
-        await engine.async_rebuild(gen=2)
-    assert engine.built_gen == 1
+    async with asyncio.timeout(2):  # a lock left held by a failed build would hang right here
+        assert await engine.async_rebuild(gen=2) is None
+    assert coral.rebuilds == 2, "the primary still built"
+    assert engine.built_gen == 2, "the pass completed"
+    assert engine.rebuild_errors == {"histogram": "the store is closing"}
 
     store.broken = False
-    async with asyncio.timeout(2):  # a lock left held by the failed build would hang right here
-        assert await engine.async_rebuild(gen=2) is None
-    assert engine.built_gen == 2
+    assert await engine.async_rebuild(gen=3) is None
+    assert engine.rebuild_errors == {}
+
+
+async def test_a_histogram_only_install_reports_its_own_failure_instead_of_raising() -> None:
+    class _BrokenStore(_RebuildStore):
+        async def async_all_training_features(self):
+            raise RuntimeError("the store is closing")
+
+    engine = IdentityEngine(_FakeHass(), _BrokenStore())
+    assert await engine.async_rebuild(gen=1) == "the store is closing"
+    assert engine.built_gen is None
 
 
 async def test_the_two_start_up_halves_never_claim_a_generation_was_built() -> None:
@@ -1287,6 +1299,24 @@ async def test_a_poll_never_rebuilds_or_rechecks_inline_even_when_auto_learn_add
     uid = event_uid("entry1", event)
     assert sync.existing_sample_uids(uid) == {f"{uid}-s0"}, "the event really was ingested"
     assert engine.calls == ["classify", "replan", "auto_learn"]
+
+
+async def test_a_feed_older_than_retention_is_not_ingested_again_after_a_purge(tmp_path: Path) -> None:
+    sync = _SyncStore(tmp_path, "entry1")
+    ingestor, _ = _spied_ingestor(sync)
+    applied: list[str] = []
+    ingestor.coordinator = SimpleNamespace(
+        auto_learn_enabled=True,
+        bowl_fill_settle_pending=lambda: None,
+        retention_cutoff=lambda: 1_000_000,
+        async_apply_bowl_fill_feed=lambda feed: applied.append(feed.id),
+    )
+    old = FeedRecord(ts=999_000, id="old", amount1=1, amount2=0, manual=False, before=None, after=None)
+
+    await ingestor.async_ingest([], [old])
+
+    assert applied == []
+    assert sync.feed_asset_fields(feed_uid("entry1", old)) is None
 
 
 async def test_ingesting_one_event_returns_nothing(tmp_path: Path) -> None:

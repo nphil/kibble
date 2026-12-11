@@ -121,6 +121,7 @@ class Rig:
         self.hass = SimpleNamespace(
             loop=loop,
             config=SimpleNamespace(path=lambda *parts: str(tmp_path.joinpath(*parts))),
+            config_entries=SimpleNamespace(async_get_entry=lambda _id: SimpleNamespace(title="Feeder")),
             async_create_background_task=lambda coro, name: loop.create_task(coro, name=name),
         )
         self.timing: dict[str, float] = {
@@ -218,6 +219,21 @@ class Rig:
             if not out or out[-1] != status["state"]:
                 out.append(status["state"])
         return out
+
+
+@pytest.fixture(autouse=True)
+def _no_repairs_registry(monkeypatch):
+    """The rig's hass is a bare namespace: Repairs calls are stubbed (one test records them)."""
+    from homeassistant.helpers import issue_registry as real_ir
+
+    monkeypatch.setattr(
+        "kibble.learning.ir",
+        SimpleNamespace(
+            IssueSeverity=real_ir.IssueSeverity,
+            async_create_issue=lambda *a, **kw: None,
+            async_delete_issue=lambda *a, **kw: None,
+        ),
+    )
 
 
 @pytest.fixture
@@ -617,6 +633,38 @@ async def test_coral_not_answering_is_retrying_with_the_reason_and_the_fallback_
     await rig.until_idle()
     status = rig.manager.status()
     assert status["error"] is None and status["last"] is not None and status["pending"] == 0
+
+
+async def test_three_failed_passes_raise_a_repairs_issue_with_the_error_and_a_success_clears_it(
+    make_rig, monkeypatch
+) -> None:
+    from homeassistant.helpers import issue_registry as real_ir
+
+    created: list[dict[str, Any]] = []
+    deleted: list[str] = []
+    monkeypatch.setattr(
+        "kibble.learning.ir",
+        SimpleNamespace(
+            IssueSeverity=real_ir.IssueSeverity,
+            async_create_issue=lambda hass, domain, issue_id, **kw: created.append({"id": issue_id, **kw}),
+            async_delete_issue=lambda hass, domain, issue_id: deleted.append(issue_id),
+        ),
+    )
+    rig = await make_rig()
+    rig.engine.raises = RuntimeError("all input arrays must have the same shape")
+    uids = await rig.seed(1, 2)
+    await rig.start()
+    await rig.label(uids[0])
+
+    await rig.until(lambda: len(created) >= 1)
+    assert len(rig.engine.rebuilds) >= 3, "not raised before the third failure in a row"
+    issue = created[0]
+    assert issue["translation_placeholders"]["error"] == "all input arrays must have the same shape"
+    assert issue["translation_placeholders"]["name"] == "Feeder"
+
+    rig.engine.raises = None
+    await rig.until_idle()
+    assert deleted and deleted[-1] == created[0]["id"]
 
 
 async def test_an_answer_while_retrying_does_not_wait_out_the_backoff(make_rig) -> None:

@@ -37,6 +37,10 @@ import time
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any
 
+from homeassistant.helpers import issue_registry as ir
+
+from .const import DOMAIN, ISSUE_LEARNING_FAILING
+
 if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
 
@@ -56,6 +60,7 @@ QUIET_S = 20.0  # a pass starts this long after the last change ...
 MAX_WAIT_S = 120.0  # ... but never later than this after the first one
 RETRY_FIRST_S = 30.0  # first retry delay after a failed pass; doubles each time ...
 RETRY_MAX_S = 900.0  # ... up to this
+FAILURES_BEFORE_ISSUE = 3  # failed passes in a row before a Repairs issue is raised
 PROGRESS_PUSH_S = 0.5  # at most this often between two non-forced status pushes
 
 
@@ -84,6 +89,7 @@ class LearningManager:
         self._retention_cutoff = retention_cutoff
         self._refresh_snapshot = refresh_snapshot
         self._quiet_s = quiet_s
+        self._fail_streak = 0
         self._max_wait_s = max_wait_s
         self._retry_first_s = retry_first_s
         self._retry_max_s = retry_max_s
@@ -262,6 +268,8 @@ class LearningManager:
                 f"CoralHub did not answer ({coral_error}); the built-in recognizer is used until it does"
             )
             return
+        self._fail_streak = 0
+        ir.async_delete_issue(self._hass, DOMAIN, f"{ISSUE_LEARNING_FAILING}_{self._entry_id}")
         self._backoff = 0.0
         self._error = None
         self._done_gen = max(self._done_gen, target)
@@ -353,6 +361,22 @@ class LearningManager:
             self._retry_first_s if not self._backoff else min(self._backoff * 2, self._retry_max_s)
         )
         self._error = message
+        self._fail_streak += 1
+        if self._fail_streak >= FAILURES_BEFORE_ISSUE:
+            entry = self._hass.config_entries.async_get_entry(self._entry_id)
+            ir.async_create_issue(
+                self._hass,
+                DOMAIN,
+                f"{ISSUE_LEARNING_FAILING}_{self._entry_id}",
+                is_fixable=False,
+                severity=ir.IssueSeverity.WARNING,
+                translation_key=ISSUE_LEARNING_FAILING,
+                translation_placeholders={
+                    "name": entry.title if entry is not None else "Kibble",
+                    "failures": str(self._fail_streak),
+                    "error": message,
+                },
+            )
         self._retry_deadline = self._deadline = self._hass.loop.time() + self._backoff
         self._set_state(STATE_RETRYING)
         _LOGGER.warning("Kibble learning will try again in %.0f s (%s)", self._backoff, message)
