@@ -172,12 +172,10 @@ def _add_entities(
     entities: list[TextEntity] = [
         KibbleHourRangeText(coordinator, d)
         for d in HOUR_RANGES
-        # The camera-side tone window is not the fountain's quiet hours (`KibbleFountainQuietHoursText`).
+        # The camera-side tone window is not the fountain's quiet hours (`time.py`'s fountain quiet-hours pair).
         if applies_to(Platform.TEXT, d.key, stack) and not (is_fountain and d.key == "do_not_disturb_hours")
     ]
-    if is_fountain:
-        entities.append(KibbleFountainQuietHoursText(coordinator))
-    else:
+    if not is_fountain:
         entities.extend(
             KibbleHopperFoodText(coordinator, d) for d in HOPPER_FOODS if applies_to(Platform.TEXT, d.key, stack)
         )
@@ -261,63 +259,6 @@ class KibbleHourRangeText(KibbleEntity, TextEntity):
             await self.coordinator.client.set_config(description.till_key, till_minutes)
         except KibbleError as err:
             raise_agent_action_failed(f"Set {self.entity_description.key}", err)
-        finally:
-            await self.coordinator.async_request_refresh()
-
-
-class KibbleFountainQuietHoursText(KibbleEntity, TextEntity):
-    """The fountain's quiet hours as one `"HH:MM-HH:MM"` text control (`dnd_from_min` /
-    `dnd_till_min` in `GET /state`, device local time). Same format as the feeder's
-    `do_not_disturb_hours`; from == till means all day, from > till crosses midnight. Both
-    halves go out in ONE `setting` call, so the window is never half-applied."""
-
-    _attr_translation_key = "fountain_quiet_hours"
-    _attr_entity_category = EntityCategory.CONFIG
-    _attr_native_min = _HOUR_RANGE_LENGTH
-    _attr_native_max = _HOUR_RANGE_LENGTH
-    _attr_pattern = _HOUR_RANGE_PATTERN
-    _attr_mode = TextMode.TEXT
-
-    def __init__(self, coordinator: KibbleCoordinator) -> None:
-        super().__init__(coordinator, "fountain_quiet_hours")
-
-    def _minutes(self) -> tuple[int, int] | None:
-        fountain = self.coordinator.data.fountain
-        if fountain.dnd_from_min is None or fountain.dnd_till_min is None:
-            return None
-        return fountain.dnd_from_min, fountain.dnd_till_min
-
-    @property
-    def available(self) -> bool:
-        return super().available and self._minutes() is not None
-
-    @property
-    def native_value(self) -> str | None:
-        minutes = self._minutes()
-        return None if minutes is None else format_hour_range(*minutes)
-
-    @property
-    def extra_state_attributes(self) -> dict[str, Any] | None:
-        minutes = self._minutes()
-        if minutes is None:
-            return None
-        return {
-            "start_minute": minutes[0],
-            "end_minute": minutes[1],
-            "quiet_now": self.coordinator.data.fountain.quiet_now,
-        }
-
-    async def async_set_value(self, value: str) -> None:
-        try:
-            from_minutes, till_minutes = parse_hour_range(value)
-        except ValueError as err:
-            raise_agent_action_failed("Set quiet hours", err)
-        try:
-            await self.coordinator.client.fountain_command(
-                "setting", {"dnd_from_min": from_minutes, "dnd_till_min": till_minutes}
-            )
-        except KibbleError as err:
-            raise_agent_action_failed("Set quiet hours", err)
         finally:
             await self.coordinator.async_request_refresh()
 

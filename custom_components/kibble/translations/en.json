@@ -602,6 +602,14 @@
         }
       }
     },
+    "time": {
+      "fountain_quiet_from": {
+        "name": "Quiet hours: from"
+      },
+      "fountain_quiet_until": {
+        "name": "Quiet hours: until"
+      }
+    },
     "text": {
       "detection_hours": {
         "name": "Detection hours"
@@ -617,9 +625,6 @@
       },
       "hopper_2_food": {
         "name": "Hopper 2 food"
-      },
-      "fountain_quiet_hours": {
-        "name": "Quiet hours times"
       }
     }
   },

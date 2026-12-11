@@ -33,8 +33,9 @@ now *named* "Quiet hours"; the card finds entities by `translation_key`, never b
 | `fountain_flow_off_minutes` | number | Water flow: pause time | `number.plant_room_founty_water_flow_pause_time` | setting `flow_off_min` |
 | `fountain_auto_refill` / `fountain_auto_flush` | switch | Auto refill / Auto flush | `…_auto_refill` / `…_auto_flush` | settings |
 | `fountain_auto_water_change` | switch | Auto water change | `switch.plant_room_founty_auto_water_change` | `auto_water_change` |
-| `fountain_do_not_disturb` | switch | Quiet hours | `switch.plant_room_founty_quiet_hours` (Nitin's HA: `…_do_not_disturb`) | `do_not_disturb` |
-| `fountain_quiet_hours` | text `HH:MM-HH:MM` | Quiet hours times | `text.plant_room_founty_quiet_hours_times` | `dnd_from_min` + `dnd_till_min` in one call |
+| `fountain_do_not_disturb` | switch | Quiet hours | `switch.plant_room_founty_quiet_hours` (Nitin's HA: `…_do_not_disturb`) | `do_not_disturb`; attr `quiet_now` |
+| `fountain_quiet_from` | time | Quiet hours: from | `time.plant_room_founty_quiet_hours_from` | setting `dnd_from_min` (minutes after local midnight) |
+| `fountain_quiet_until` | time | Quiet hours: until | `time.plant_room_founty_quiet_hours_until` | setting `dnd_till_min` |
 | `fountain_beeps` | switch | Beeps | `switch.plant_room_founty_beeps` | `sound_enable` |
 | `fountain_next_flush` | sensor (timestamp) | Next tray flush | `sensor.plant_room_founty_next_tray_flush` (Nitin's HA: `…_next_flush`) | attrs `waiting_for`, `last_flush` |
 | `fountain_last_refill` | sensor (timestamp) | Last tray refill | `sensor.plant_room_founty_last_tray_refill` | attrs `waiting_for`, `paused_until`, `refills_24h` |
@@ -70,7 +71,7 @@ seated · the avatar and "Last detection photo" images.
 
 **Configuration** Auto flush · Auto flush interval · Auto flush intensity · Auto refill · Auto
 water change · Auto water change cycle · Beeps · Camera indicator · Drinking detection ·
-Microphone · Night vision · Quiet hours · Quiet hours times · Reset water level calibration ·
+Microphone · Night vision · Quiet hours · Quiet hours: from · Quiet hours: until · Reset water level calibration ·
 Stack · Video timestamp overlay · Water flow: on time · Water flow: pause time · Wi-Fi network ·
 (camera-side settings).
 

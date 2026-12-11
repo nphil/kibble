@@ -30,6 +30,7 @@ from homeassistant.const import EntityCategory
 from homeassistant.helpers.entity import EntityDescription
 
 from kibble import binary_sensor, button, camera, image, light, media_player, number, select, sensor, switch
+from kibble import time as kibble_time
 
 
 @dataclass(frozen=True)
@@ -106,6 +107,8 @@ def _all_facts() -> list[EntityFact]:
         facts.append(_fact_from_description("switch", desc))
     for desc in switch.FOUNTAIN_CONFIG_SWITCHES:
         facts.append(_fact_from_description("switch", desc))
+    for desc in kibble_time.FOUNTAIN_TIMES:
+        facts.append(_fact_from_description("time", desc))
     for desc in light.FOUNTAIN_TANK_LIGHTS:
         facts.append(_fact_from_description("light", desc))
     for desc in select.SETTING_SELECTS:
@@ -185,6 +188,8 @@ _ENABLED_BY_DEFAULT_EXCEPTIONS = {
     "switch.fountain_auto_refill": "automatic care control the user flips directly; enabled on purpose",
     "switch.fountain_auto_water_change": "automatic care control the user flips directly; enabled on purpose",
     "switch.fountain_do_not_disturb": "quiet hours switch the user flips directly; enabled on purpose",
+    "time.fountain_quiet_from": "quiet hours start the user sets directly; enabled on purpose",
+    "time.fountain_quiet_until": "quiet hours end the user sets directly; enabled on purpose",
     "switch.fountain_beeps": "beeps on/off the user flips directly; enabled on purpose",
     "number.fountain_flush_interval (KibbleFountainFlushIntervalNumber)": "automatic care value shown in the card; enabled on purpose",
     "number.fountain_water_change_cycle (KibbleFountainWaterChangeCycleNumber)": "automatic care value shown in the card; enabled on purpose",
