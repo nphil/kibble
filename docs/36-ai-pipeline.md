@@ -136,7 +136,16 @@ training/<cat_slug>/<id>.jpg  copies of labelled samples; never removed by reten
 Retention option (options flow): 7, 14, 30 or 90 days, default 14. Runs at startup and hourly.
 Deletes events, their samples and their media older than the cutoff, except samples that were
 copied into training. Guard: if `media/` exceeds 2 GiB, delete the oldest days until under 90%
-of the cap. Training has its own cap of 400 samples per cat, oldest auto-added samples first.
+of the cap. Feeds older than the cutoff are skipped by the ingest loop (the device keeps them longer
+than HA, and the hourly purge would otherwise re-insert them as new), and `async_apply_bowl_fill_feed`
+ignores a feed older than `bowl_fill.EXPIRE_SECONDS`. Schema v16 (0.30.8) deletes the learned
+bowl-fill rates once (`meta` rows `bowl_fill_per_portion:*`), because the old re-ingest polluted them.
+
+Training caps per cat (`store.py`): auto-learned rows have their own budget
+`TRAINING_AUTO_CAP_PER_CAT` = 400 -- only `auto` rows count against it, human rows
+(label/upload/import) never use it up; excess auto rows go most-redundant, then lowest-confidence,
+then oldest. `TRAINING_HARD_CAP_PER_CAT` = 1200 bounds all rows together: auto rows leave first, then
+the oldest human rows (thinning the longest visit).
 
 ### Schema (v1)
 
@@ -258,6 +267,12 @@ network about 2%. Now a label is saved and acknowledged at once and learning run
   `store.async_learning_complete(gen, answers, result, counts)`, identity snapshot refresh.
   `events_for_reclassify` returns top-level events only: child parts of a split session are rebuilt
   from the parent (re-checking a child un-split the session and every pass re-split it).
+- **Stage isolation (0.30.8).** `async_rebuild` builds histogram, Coral and DINOv3 independently; a
+  failing stage is recorded in `engine.rebuild_errors` and shown in `recognizer_summary` (DINOv3's
+  own error even while a stale model answers). The pass counts as built when the primary
+  (Coral when configured, else histogram) built. A bad session in the queued reconcile is logged and
+  skipped. After 3 failed passes in a row a Repairs issue `learning_failing_<entry>` states the
+  error; the next success clears it.
 - **Failure and retry.** An exception, or an unreachable CoralHub (`async_rebuild` returns an error
   string), sets state `retrying`, backs off 30 s doubling to 900 s and stores the text in
   `learning.last_error`; success clears it. A new answer while retrying does not wait out the whole
@@ -347,9 +362,11 @@ fetched with `hass.fetchWithAuth`. Media responses are immutable (`Cache-Control
   `visit`, `eat` and `feed` (never `import`, never a `not_a_cat` verdict). Thumbnail selection
   per event: drop any sample the classifier itself called `not_a_cat`, drop a box under 4% of
   frame area or clipped at the frame edge (skip the box gate when the device sent no box at
-  all), then prefer a sample with a face, then the highest detector score. Computed fresh on
+  all), then prefer a sample with a face, then the highest detector score. A visit with an
+  identified cat (a real cat name, not `unknown`/`not_a_cat`) falls back to `review_thumb` -- any crop,
+  even edge-clipped -- so it stays listed and feeds the "last detection" picture. Computed fresh on
   every read, never cached, so a later reclassification is reflected immediately. A `visit`
-  with no sample surviving that is not shown at all (it still exists for `kibble/review/photos` and
+  with no sample surviving that and no identified cat is not shown at all (it still exists for `kibble/review/photos` and
   ages out under retention normally); an `eat` always shows something -- its best surviving
   crop, or the scene frame if none survives.
 - `kibble/timeline/subscribe` `{}` -> subscription; each message `{changed: true}`; client refetches.
@@ -429,7 +446,7 @@ Since schema v9, `TimelineEvent` includes `session` and `Sample` includes `sid`/
 labels. `kibble/sample/label` remains the per-photo answer. See `docs/42-multi-cat.md` for shapes
 and precedence rules.
 
-`not_a_cat` events and a `visit` with no usable thumb (see `kibble/timeline` above) are hidden
+`not_a_cat` events and an unidentified `visit` with no usable thumb (see `kibble/timeline` above) are hidden
 from `kibble/timeline` but kept until retention removes them.
 
 ## Migration (one-off, run by the operator, not shipped)

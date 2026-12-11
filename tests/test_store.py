@@ -36,7 +36,7 @@ import pytest
 from kibble import identity, sessions
 from kibble.store import (
     SCHEMA_VERSION,
-    TRAINING_CAP_PER_CAT,
+    TRAINING_AUTO_CAP_PER_CAT,
     TRAINING_HARD_CAP_PER_CAT,
     ThumbCandidate,
     TrainingCandidate,
@@ -633,6 +633,21 @@ def test_migration_is_idempotent_across_repeated_opens_of_the_same_database(tmp_
     assert version["value"] == str(SCHEMA_VERSION)
 
 
+def test_polluted_bowl_fill_rates_are_reset_once_by_the_schema_16_migration(tmp_path: Path) -> None:
+    store = _SyncStore(tmp_path, "entry1")
+    store.conn.execute("UPDATE meta SET value='15' WHERE key='schema_version'")
+    store.set_bowl_fill_learning("hopper1", -18.5, 1500)
+    store.conn.close()
+
+    store = _SyncStore(tmp_path, "entry1")  # first open after the update
+    assert store.get_bowl_fill_learning("hopper1") is None
+    store.set_bowl_fill_learning("hopper1", 3.5, 4)  # learned afresh
+    store.conn.close()
+
+    store = _SyncStore(tmp_path, "entry1")  # later opens keep what was learned
+    assert store.get_bowl_fill_learning("hopper1") == (3.5, 4)
+
+
 # --- schema migration: `samples` gains `review` ------------------------------------------------
 
 
@@ -806,7 +821,7 @@ def test_eviction_absorbs_pressure_with_auto_rows_before_touching_any_protected_
     candidates = [_candidate(f"a{i}", "auto", 0.9, i) for i in range(5)] + [
         _candidate(f"p{i}", "label", None, i) for i in range(3)
     ]
-    evicted = _select_eviction_candidates(candidates, redundancy={}, soft_cap=5, hard_cap=100)
+    evicted = _select_eviction_candidates(candidates, redundancy={}, auto_cap=2, hard_cap=100)
     assert len(evicted) == 3
     assert all(uid.startswith("a") for uid in evicted)
 
@@ -814,7 +829,7 @@ def test_eviction_absorbs_pressure_with_auto_rows_before_touching_any_protected_
 def test_eviction_ranks_the_most_redundant_auto_row_before_a_merely_low_confidence_one() -> None:
     candidates = [_candidate("redundant", "auto", 0.99, 10), _candidate("lowconf", "auto", 0.1, 20)]
     redundancy = {"redundant": 0.01, "lowconf": 0.9}
-    evicted = _select_eviction_candidates(candidates, redundancy, soft_cap=1, hard_cap=100)
+    evicted = _select_eviction_candidates(candidates, redundancy, auto_cap=1, hard_cap=100)
     assert evicted == ["redundant"]
 
 
@@ -822,13 +837,13 @@ def test_eviction_never_touches_protected_rows_while_any_auto_row_remains() -> N
     candidates = [_candidate("only-auto", "auto", 0.9, 1)] + [
         _candidate(f"p{i}", "upload", None, i) for i in range(10)
     ]
-    evicted = _select_eviction_candidates(candidates, {}, soft_cap=1, hard_cap=100)
+    evicted = _select_eviction_candidates(candidates, {}, auto_cap=0, hard_cap=100)
     assert evicted == ["only-auto"]
 
 
 def test_eviction_evicts_protected_rows_oldest_first_once_over_the_hard_cap() -> None:
     candidates = [_candidate(f"p{i}", "label", None, i) for i in range(10)]  # zero auto rows
-    evicted = _select_eviction_candidates(candidates, {}, soft_cap=1, hard_cap=6)
+    evicted = _select_eviction_candidates(candidates, {}, auto_cap=1, hard_cap=6)
     assert evicted == ["p0", "p1", "p2", "p3"]
 
 
@@ -837,21 +852,21 @@ def test_past_the_hard_cap_the_visit_with_the_most_photos_is_thinned_not_the_old
     out of the gallery -- the DINOv3 recognizer learns from how many different visits it has seen."""
     old_small = [_candidate(f"e-e1-100-s{i}-train", "label", None, 1 + i) for i in range(2)]
     long_visit = [_candidate(f"e-e2-200-s{i}-train", "label", None, 10 + i) for i in range(8)]
-    evicted = _select_eviction_candidates(old_small + long_visit, {}, soft_cap=1, hard_cap=7)
+    evicted = _select_eviction_candidates(old_small + long_visit, {}, auto_cap=1, hard_cap=7)
     assert evicted == ["e-e2-200-s0-train", "e-e2-200-s1-train", "e-e2-200-s2-train"]
 
 
 def test_eviction_treats_import_source_as_protected_like_label_and_upload() -> None:
     candidates = [_candidate("imp", "import", None, 1), _candidate("auto1", "auto", 0.9, 2)]
-    assert _select_eviction_candidates(candidates, {}, soft_cap=1, hard_cap=100) == ["auto1"]
+    assert _select_eviction_candidates(candidates, {}, auto_cap=0, hard_cap=100) == ["auto1"]
 
 
-def test_enforce_training_cap_evicts_auto_rows_down_to_the_soft_cap_and_keeps_every_label_row(
+def test_enforce_training_cap_evicts_auto_rows_down_to_the_auto_budget_and_keeps_every_label_row(
     tmp_path: Path,
 ) -> None:
     store = _SyncStore(tmp_path, "entry1")
     store.add_cat("Kitty")
-    for i in range(TRAINING_CAP_PER_CAT + 10):
+    for i in range(TRAINING_AUTO_CAP_PER_CAT + 10):
         vec = [0.0] * 120
         vec[i % 120] = 1.0  # near-orthogonal -> large pairwise distance, not mutually redundant
         store.conn.execute(
@@ -871,8 +886,71 @@ def test_enforce_training_cap_evicts_auto_rows_down_to_the_soft_cap_and_keeps_ev
     label_count = store.conn.execute(
         "SELECT COUNT(*) AS n FROM training WHERE cat='Kitty' AND source='label'"
     ).fetchone()["n"]
-    assert total == TRAINING_CAP_PER_CAT
+    assert total == TRAINING_AUTO_CAP_PER_CAT + 2
     assert label_count == 2
+
+
+def test_an_identified_visit_with_only_an_edge_clipped_crop_stays_listed_and_is_the_last_detection(
+    tmp_path: Path,
+) -> None:
+    from types import SimpleNamespace
+
+    from kibble.image import KibbleLastDetectionImage
+
+    store = _SyncStore(tmp_path, "entry1")
+    store.add_cat("Pancake")
+    _insert_event(store, "e1", 100)
+    store.insert_sample(
+        uid="e1-s1", event_uid="e1", t=100, body="b.jpg", face=None, features=_features(),
+        box=(0.0039, 0.0014, 0.373, 0.499), score=0.9,  # touches the top-left edges
+    )
+    store.set_event_classification(
+        "e1", cat="Pancake", identity_status="auto", confidence=0.9,
+        per_sample_uids=["e1-s1"], per_sample=[("Pancake", 0.9)],
+    )
+    items = store.timeline_page(limit=10, cursor=None)["items"]
+    assert [item["uid"] for item in items] == ["e1"] and items[0]["thumb"] is not None
+    summary = store.identity_summary()
+    assert summary.last_detection_thumb is not None
+
+    entity = object.__new__(KibbleLastDetectionImage)
+    entity._asset_id = None
+    KibbleLastDetectionImage._apply(entity, summary)
+    assert entity._asset_id == summary.last_detection_thumb["id"]
+    assert entity._attr_image_last_updated is not None
+
+    _insert_event(store, "e2", 200, device_event_id=2)
+    store.insert_sample(
+        uid="e2-s1", event_uid="e2", t=200, body="b.jpg", face=None, features=_features(),
+        box=(0.0, 0.0, 0.3, 0.3), score=0.9,
+    )
+    store.set_event_classification(
+        "e2", cat=None, identity_status="unknown", confidence=0.2,
+        per_sample_uids=["e2-s1"], per_sample=[(None, 0.2)],
+    )
+    assert [item["uid"] for item in store.timeline_page(limit=10, cursor=None)["items"]] == ["e1"]
+
+
+def test_human_rows_do_not_use_up_the_auto_budget_so_a_new_auto_row_is_kept(tmp_path: Path) -> None:
+    store = _SyncStore(tmp_path, "entry1")
+    store.add_cat("Kitty")
+    for i in range(450):
+        store.conn.execute(
+            "INSERT INTO training(uid, cat, source, created, body, face, face_emb, body_feat, "
+            "face_feat, mode, confidence) VALUES (?, 'Kitty', 'label', ?, NULL, NULL, NULL, NULL, NULL, NULL, NULL)",
+            (f"label-{i}", i),
+        )
+    store.conn.commit()
+    store._enforce_training_cap("Kitty")  # 450 human rows alone must evict nothing
+    assert store.conn.execute("SELECT COUNT(*) AS n FROM training").fetchone()["n"] == 450
+    store.conn.execute(
+        "INSERT INTO training(uid, cat, source, created, body, face, face_emb, body_feat, "
+        "face_feat, mode, confidence) VALUES ('auto-new', 'Kitty', 'auto', 9999, NULL, NULL, NULL, NULL, NULL, NULL, 0.9)"
+    )
+    store.conn.commit()
+    store._enforce_training_cap("Kitty")
+    kept = store.conn.execute("SELECT 1 FROM training WHERE uid='auto-new'").fetchone()
+    assert kept is not None
 
 
 def test_enforce_training_cap_is_a_no_op_under_the_soft_cap(tmp_path: Path) -> None:

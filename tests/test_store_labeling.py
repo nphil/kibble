@@ -41,7 +41,7 @@ import pytest
 from kibble import identity, sessions
 from kibble.const import DOMAIN
 from kibble.ingest import IdentityEngine
-from kibble.store import TRAINING_CAP_PER_CAT, KibbleStore, _SyncStore
+from kibble.store import TRAINING_AUTO_CAP_PER_CAT, KibbleStore, _SyncStore
 
 _MODEL = "test-model"
 
@@ -517,7 +517,7 @@ def test_a_fresh_store_has_nothing_owed_and_nothing_to_report(store: _SyncStore)
 def test_every_kind_of_change_to_the_training_gallery_advances_the_generation(store: _SyncStore) -> None:
     _seed_visit(store, "e1", 1000)
     _seed_visit(store, "e2", 2000)
-    for index in range(TRAINING_CAP_PER_CAT + 5):
+    for index in range(TRAINING_AUTO_CAP_PER_CAT + 5):
         vector = [0.0] * 120
         vector[index % 120] = 1.0  # far apart, so none of them is redundant with another
         store.conn.execute(

@@ -207,6 +207,7 @@ MAX_CLIP_SECONDS = 30
 # there is no snapshot, and no "last known values" for the first one's text to promise).
 ISSUE_FEEDER_UNRESPONSIVE = "feeder_unresponsive"
 ISSUE_FEEDER_UNRESPONSIVE_SINCE_START = "feeder_unresponsive_since_start"
+ISSUE_LEARNING_FAILING = "learning_failing"
 
 SERVICE_BEEP = "beep"
 

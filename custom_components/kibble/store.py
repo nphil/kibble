@@ -48,17 +48,19 @@ if TYPE_CHECKING:
 
 _LOGGER = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 15
+SCHEMA_VERSION = 16
 
 MEDIA_CAP_BYTES = 2 * 1024 * 1024 * 1024  # 2 GiB guard, docs/36-ai-pipeline.md
 MEDIA_CAP_TARGET_RATIO = 0.9  # purge down to 90% of the cap, not to the line
-# Per-cat training-set caps: `TRAINING_CAP_PER_CAT` is where eviction *starts* -- pressure at
-# this line is absorbed entirely by evicting `auto`-source rows (most redundant, then lowest
-# confidence, then oldest), never a human-labelled/uploaded/imported one. `_HARD_CAP` is the
-# ceiling those protected rows themselves can never cross: only once every evictable auto row
-# is gone and the cat is *still* over the hard cap does eviction reach into them, oldest first.
+# Per-cat training-set caps: `TRAINING_AUTO_CAP_PER_CAT` is the budget of `auto`-source rows
+# (auto-learned photos) alone -- human rows (label/upload/import) never count against it, so a
+# cat with 600 labelled photos still keeps its 400 newest-useful auto ones (0.30.8; before, the
+# total counted and every new auto row was evicted at once). Pressure on that budget evicts
+# the most redundant, then lowest-confidence, then oldest auto row. `_HARD_CAP` is the ceiling
+# on ALL of a cat's rows: past it auto rows go first, then, only once none are left, protected
+# ones, oldest first.
 # See `_select_eviction_candidates`'s docstring for the full algorithm.
-TRAINING_CAP_PER_CAT = 400
+TRAINING_AUTO_CAP_PER_CAT = 400
 # 600 -> 1200 in 0.29.9 (docs/36-ai-pipeline.md, "Training-set size"): the DINOv3 recognizer is
 # limited by how many different VISITS it has seen, not by photo count, and it trains in about a
 # second at this size; the old ceiling made every new label push out the oldest visit (Kitty sat
@@ -70,7 +72,7 @@ TRAINING_HARD_CAP_PER_CAT = 1200
 # per-cat cap, just measured in bytes across every cat's pool at once (`_training_file_bytes`).
 # At the measured ~100 KB/sample (640px max edge, JPEG q82 -- see `media_processing.py` and
 # kibble/docs/36-ai-pipeline.md's storage-math note) 512 MiB is ~5000 samples: several times
-# `TRAINING_CAP_PER_CAT` even for half a dozen enrolled cats, so in practice the per-cat cap
+# `TRAINING_HARD_CAP_PER_CAT` even for half a dozen enrolled cats, so in practice the per-cat cap
 # binds first and this is the many-cat/oversized-sample backstop.
 TRAINING_CAP_TOTAL_BYTES = 512 * 1024 * 1024
 TRAINING_HARD_CAP_TOTAL_BYTES = 768 * 1024 * 1024
@@ -250,6 +252,11 @@ def review_thumb(candidates: Sequence[ThumbCandidate]) -> ThumbCandidate | None:
     return max(pool, key=lambda c: (c.has_face, c.score if c.score is not None else -1.0, c.t))
 
 
+def _identified(cat: str | None) -> bool:
+    """A visit that names a real cat (not unknown, not `not_a_cat`)."""
+    return cat is not None and cat not in (_NOT_A_CAT, LABEL_UNKNOWN)
+
+
 def thumb_asset_id(candidate: ThumbCandidate | None) -> str | None:
     """The asset id `pick_thumb`'s choice should actually display: the body crop, or the face
     crop when there is no body (a face-only sample -- see `ThumbCandidate.face`)."""
@@ -301,13 +308,13 @@ def _nearest_distance_ranks(
 def _select_eviction_candidates(
     candidates: Sequence[TrainingCandidate],
     redundancy: dict[str, float],
-    soft_cap: int,
+    auto_cap: int,
     hard_cap: int,
 ) -> list[str]:
-    """uids to evict from one training pool, worst-first. `auto`-source rows absorb pressure
-    down to `soft_cap` alone -- ranked most redundant first, then lowest confidence, then
-    oldest -- and only once every evictable `auto` row is gone does eviction reach past
-    `soft_cap` at all. A protected row (`label`/`upload`/`import`) is evicted only if the pool
+    """uids to evict from one training pool, worst-first. Only `auto`-source rows are counted
+    against `auto_cap` (human rows never use up the auto budget); the excess is evicted ranked
+    most redundant first, then lowest confidence, then oldest. The pool as a whole may not
+    exceed `hard_cap`: auto rows absorb that pressure first too. A protected row (`label`/`upload`/`import`) is evicted only if the pool
     is *still* over `hard_cap` after that, oldest protected first -- "never ... unless over a
     hard cap" from the design note, made literal. An unrecognised future `source` value is
     treated as evictable (not in `_PROTECTED_TRAINING_SOURCES`): the safe failure mode for a
@@ -322,7 +329,7 @@ def _select_eviction_candidates(
             c.created,
         ),
     )
-    auto_excess = max(0, len(candidates) - soft_cap)
+    auto_excess = max(0, len(auto) - auto_cap, len(candidates) - hard_cap)
     evict_auto = auto_ranked[: min(auto_excess, len(auto_ranked))]
     remaining = len(candidates) - len(evict_auto)
     evict_protected: list[TrainingCandidate] = []
@@ -788,6 +795,10 @@ class _SyncStore:
             self._migrate_v10()
         if old_version < 12:
             self._backfill_sample_scenes()
+        if old_version < 16:
+            # Schema version 16: the hourly purge/re-ingest bug (fixed in 0.30.8) fed old feeds
+            # into the bowl-fill learning as fresh dispenses; start the learned rates over once.
+            self.conn.execute("DELETE FROM meta WHERE key LIKE 'bowl_fill_per_portion:%'")
         if row is None:
             self.conn.execute(
                 "INSERT INTO meta(key, value) VALUES ('schema_version', ?)", (str(SCHEMA_VERSION),)
@@ -1895,6 +1906,8 @@ class _SyncStore:
         thumb (it stays in the store for `kibble/review/photos`, just never on the timeline)."""
         candidates = self._thumb_candidates(row["uid"])
         thumb = pick_thumb(candidates)
+        if thumb is None and _identified(row["cat"]):
+            thumb = review_thumb(candidates)  # an edge-clipped crop still shows a known cat
         if row["kind"] == "visit" and thumb is None:
             return None
         thumb_asset = _asset(self.entry_id, thumb_asset_id(thumb))
@@ -2089,7 +2102,10 @@ class _SyncStore:
             for part_uid in family_uids
             for candidate in self._thumb_candidates(part_uid)
         ]
-        event["thumb"] = _asset(self.entry_id, thumb_asset_id(pick_thumb(thumb_candidates)))
+        detail_thumb = pick_thumb(thumb_candidates)
+        if detail_thumb is None and _identified(session_row["cat"]):
+            detail_thumb = review_thumb(thumb_candidates)
+        event["thumb"] = _asset(self.entry_id, thumb_asset_id(detail_thumb))
         if event["kind"] == "eat" and event["thumb"] is None:
             event["thumb"] = event["scene"]
         if len(cats) == 1:
@@ -2746,9 +2762,14 @@ class _SyncStore:
         """Finishes every reconcile a label left undone (a crash, or `_reconcile_now` failing);
         the first thing each learning pass does. Returns how many visits were queued."""
         queued = [row["session_uid"] for row in self.conn.execute("SELECT session_uid FROM learning_queue")]
+        done = 0
         for session_uid in queued:
-            self.reconcile_session_training(session_uid)
-        return len(queued)
+            try:
+                self.reconcile_session_training(session_uid)
+                done += 1
+            except Exception:  # noqa: BLE001 -- one bad session must not stop every learning pass
+                _LOGGER.exception("Could not reconcile training for session %s; it stays queued", session_uid)
+        return done
 
     def _reconcile_sample_training(self, sample_row: sqlite3.Row, target: str | None) -> bool:
         """Makes one sample's training row match `target`: `None` means "not trained"
@@ -3290,15 +3311,13 @@ class _SyncStore:
             "SELECT uid, source, confidence, created FROM training WHERE cat=? ORDER BY created ASC",
             (cat,),
         ).fetchall()
-        if len(rows) <= TRAINING_CAP_PER_CAT:
-            return
         candidates = [
             TrainingCandidate(uid=r["uid"], source=r["source"], confidence=r["confidence"], created=r["created"])
             for r in rows
         ]
         auto_uids = [c.uid for c in candidates if c.source not in _PROTECTED_TRAINING_SOURCES]
-        if not auto_uids and len(candidates) <= TRAINING_HARD_CAP_PER_CAT:
-            return  # only protected rows are over the soft cap, and those go only past the hard cap
+        if len(auto_uids) <= TRAINING_AUTO_CAP_PER_CAT and len(candidates) <= TRAINING_HARD_CAP_PER_CAT:
+            return  # the auto rows are within their own budget and the cat within the ceiling
         redundancy: dict[str, float] = {}
         if auto_uids:
             # Only the auto rows are ranked (most redundant first), each against the whole pool.
@@ -3312,7 +3331,7 @@ class _SyncStore:
                 ],
                 only=auto_uids,
             )
-        for uid in _select_eviction_candidates(candidates, redundancy, TRAINING_CAP_PER_CAT, TRAINING_HARD_CAP_PER_CAT):
+        for uid in _select_eviction_candidates(candidates, redundancy, TRAINING_AUTO_CAP_PER_CAT, TRAINING_HARD_CAP_PER_CAT):
             self._delete_training_row(uid, cat)
 
     def _training_file_bytes(self) -> dict[str, int]:
@@ -4021,7 +4040,10 @@ class _SyncStore:
         ).fetchone()
         thumb = None
         if newest is not None:
-            candidate = pick_thumb(self._thumb_candidates(newest["uid"]))
+            candidates = self._thumb_candidates(newest["uid"])
+            candidate = pick_thumb(candidates)
+            if candidate is None and _identified(newest["cat"]):
+                candidate = review_thumb(candidates)
             if candidate is not None:
                 thumb = _asset(self.entry_id, thumb_asset_id(candidate))
         return DeviceIdentitySummary(

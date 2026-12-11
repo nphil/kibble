@@ -17,7 +17,12 @@ from typing import Any
 from homeassistant.components.diagnostics import async_redact_data
 from homeassistant.core import HomeAssistant
 
-from .const import CONF_BLE_ADDRESS, CONF_HOST, CONF_STREAM_URL
+from .const import (
+    CONF_BLE_ADDRESS,
+    CONF_CORALHUB_TOKEN,
+    CONF_HOST,
+    CONF_STREAM_URL,
+)
 from .coordinator import KibbleConfigEntry
 
 TO_REDACT = {
@@ -33,6 +38,9 @@ TO_REDACT = {
     "password",
     "psk",
     "token",
+    CONF_CORALHUB_TOKEN,
+    "api_key",
+    "secret",
 }
 
 

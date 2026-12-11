@@ -10,6 +10,7 @@ __init__` is a plain attribute assignment -- see `homeassistant.helpers.update_c
 
 from __future__ import annotations
 
+import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -180,7 +181,7 @@ def _coordinator(bowl_fill_value=None, eating=False, calibration=None) -> Kibble
 
 
 def _feed(amount1=None, amount2=None) -> FeedRecord:
-    return FeedRecord(ts=0, id="f1", amount1=amount1, amount2=amount2, manual=True, before=None, after=None)
+    return FeedRecord(ts=int(time.time()), id="f1", amount1=amount1, amount2=amount2, manual=True, before=None, after=None)
 
 
 def test_bowl_fill_per_portion_prefers_the_learned_rate_over_any_default() -> None:
@@ -367,3 +368,17 @@ def test_bowl_fill_sensor_preserves_unique_id_unit_and_state_class() -> None:
     assert ent.unique_id == "PLANT_ROOM_SERIAL_bowl_fill"
     assert ent.native_unit_of_measurement == PERCENTAGE
     assert ent.state_class == SensorStateClass.MEASUREMENT
+
+
+def test_a_feed_older_than_the_expiry_window_never_moves_the_estimate_or_registers_learning() -> None:
+    """The hourly purge used to delete old feeds that the next ingest re-listed as brand new: each
+    one then moved the estimate and queued a bogus learning sample."""
+    coord = _coordinator(bowl_fill_value=50)
+    old = FeedRecord(
+        ts=int(time.time()) - bowl_fill.EXPIRE_SECONDS - 60, id="old", amount1=2, amount2=0,
+        manual=False, before=None, after=None,
+    )
+    coord.async_apply_bowl_fill_feed(old)
+    assert coord._bowl_fill_estimate is None
+    assert coord._bowl_fill_pending == []
+    assert coord._bowl_fill_clear_after is None
