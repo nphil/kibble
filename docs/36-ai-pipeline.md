@@ -182,7 +182,9 @@ Appearance descriptor: center-weighted histograms over the crop resized to 96x96
 Day: joint HSV histogram (8 hue x 3 sat x 4 value) plus a 16-bin luminance histogram plus an
 8-bin gradient-orientation histogram. IR: 16-bin luminance plus 10-bin uniform LBP plus
 gradient histogram. Every block L1-normalised, whole vector compared with Hellinger distance.
-Samples only compare against training samples of the same mode.
+Samples only compare against training samples of the same mode. A sample's mode is its body
+crop's; its face crop is pooled by its own mode (told from the vector length, 120 day / 34 IR),
+because a cat half inside the night-vision beam gives a colour body with an infrared face.
 
 Per modality, a distance-weighted k-NN (k = 5) gives class scores. Per track, per-sample class
 log-probabilities are averaged across all samples and modalities available.

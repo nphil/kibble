@@ -265,9 +265,10 @@ def load_embedding(raw: bytes | None) -> np.ndarray | None:
 @dataclass(frozen=True, slots=True)
 class Features:
     """One sample's features. Any field may be `None` when that input was missing or
-    undecodable. `mode` describes the sample as a whole (from the body crop when it decoded,
-    else the face crop), and is what both `body_feat` and `face_feat` are compared against when
-    looking up training data of the same mode."""
+    undecodable. `mode` comes from the body crop when it decoded, else from the face crop, and
+    is what `body_feat` is compared against. `face_feat` carries its own mode in its length
+    (`FEATURE_DIM_DAY` or `FEATURE_DIM_IR`): a colour body with an infrared face (a cat half in
+    the night-vision beam) is one sample with two different kinds of vector."""
 
     face_emb: np.ndarray | None
     body_feat: np.ndarray | None
@@ -493,7 +494,8 @@ class Model:
         emb_vecs: list[np.ndarray] = []
         emb_labels: list[str] = []
         body_by_mode: dict[str, tuple[list[np.ndarray], list[str]]] = {}
-        face_by_mode: dict[str, tuple[list[np.ndarray], list[str]]] = {}
+        # Keyed by vector length, i.e. by the FACE crop's own day/IR mode (see `Features`).
+        face_by_kind: dict[int, tuple[list[np.ndarray], list[str]]] = {}
 
         for label, feat in self._training:
             if feat.face_emb is not None:
@@ -503,8 +505,8 @@ class Model:
                 vecs, labels = body_by_mode.setdefault(feat.mode, ([], []))
                 vecs.append(feat.body_feat)
                 labels.append(label)
-            if feat.face_feat is not None and feat.mode is not None:
-                vecs, labels = face_by_mode.setdefault(feat.mode, ([], []))
+            if feat.face_feat is not None:
+                vecs, labels = face_by_kind.setdefault(len(feat.face_feat), ([], []))
                 vecs.append(feat.face_feat)
                 labels.append(label)
 
@@ -516,7 +518,7 @@ class Model:
             mode: (np.stack(vecs).astype(np.float32), labels) for mode, (vecs, labels) in body_by_mode.items()
         }
         self._face_pools = {
-            mode: (np.stack(vecs).astype(np.float32), labels) for mode, (vecs, labels) in face_by_mode.items()
+            kind: (np.stack(vecs).astype(np.float32), labels) for kind, (vecs, labels) in face_by_kind.items()
         }
 
     def _to_log_probs(self, scores: dict[str, float]) -> np.ndarray:
@@ -547,8 +549,8 @@ class Model:
                 if scores is not None:
                     out.append(self._to_log_probs(scores))
 
-        if feat.face_feat is not None and feat.mode is not None:
-            pool = self._face_pools.get(feat.mode)
+        if feat.face_feat is not None:
+            pool = self._face_pools.get(len(feat.face_feat))
             if pool is not None:
                 scores = _global_knn_scores(feat.face_feat, pool[0], pool[1], self.classes, _hellinger_batch)
                 if scores is not None:

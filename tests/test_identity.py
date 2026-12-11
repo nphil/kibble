@@ -252,6 +252,33 @@ def test_classify_is_unknown_when_a_tracks_samples_contradict_each_other() -> No
     assert verdict.per_sample[1][0] == "B"
 
 
+def test_a_face_crop_of_the_other_mode_than_its_body_neither_breaks_the_model_nor_mixes_pools() -> None:
+    """A colour body crop with an infrared face crop (a cat half in the night-vision beam) is one
+    sample whose `mode` is the body's while its face vector has the other mode's length. Such a
+    row stopped every learning pass (`np.stack` over mixed lengths, 2026-12-10)."""
+    rng = np.random.default_rng(70)
+
+    def short_face(i: int) -> np.ndarray:  # the other mode's face vector: a different length
+        v = np.full(4, 0.05, dtype=np.float32)
+        v[i] = 0.85
+        return v
+
+    train = (
+        [("A", _feat(body=_jittered_onehot(0, rng), face=_jittered_onehot(0, rng))) for _ in range(6)]
+        + [("B", _feat(body=_jittered_onehot(1, rng), face=_jittered_onehot(1, rng))) for _ in range(6)]
+        + [("A", _feat(body=_jittered_onehot(0, rng), face=short_face(0))) for _ in range(3)]
+        + [("B", _feat(body=_jittered_onehot(1, rng), face=short_face(1))) for _ in range(3)]
+    )
+    model = identity.Model(train)
+
+    # The odd faces vote among themselves: body says nothing here, the short face decides.
+    assert model.classify([_feat(body=None, face=short_face(1))]).label == "B"
+    assert model.classify([_feat(body=None, face=_jittered_onehot(0, rng))]).label == "A"
+    # A mixed sample is scored on both of its vectors.
+    assert model.classify([_feat(body=_jittered_onehot(0, rng), face=short_face(0))]).label == "A"
+    assert model.loo_accuracy()
+
+
 def test_classify_returns_not_a_cat_with_the_same_gates_as_a_real_cat() -> None:
     rng = np.random.default_rng(60)
     train = (
