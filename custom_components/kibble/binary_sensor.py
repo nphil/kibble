@@ -26,6 +26,9 @@ from .stacks import applies_to
 PARALLEL_UPDATES = 0
 
 
+#: The backup battery counts as low below this many volts (4 fresh cells read ~6 V).
+BACKUP_BATTERY_LOW_V = 4.8
+
 # `light`, `night`, `microphone`, `pet_detection`, `move_detection`,
 # `eat_detection`, `feed_picture`, `eat_video`, `food_warn`, `time_display`, `camera`,
 # `light_mode`, `tone_mode`, `sound_enable`, `feed_sound`, `system_sound_enable`, `smart_frame`
@@ -202,6 +205,7 @@ def _add_entities(
             for d in HOPPER_EMPTY_SENSORS
             if applies_to(Platform.BINARY_SENSOR, d.key, stack)
         )
+        entities.append(KibbleBackupBatteryLowSensor(coordinator))
         async_add_entities(entities)
 
     if not applies_to(Platform.BINARY_SENSOR, "cat_present", stack):
@@ -322,6 +326,24 @@ class KibbleHopperEmptySensor(KibbleEntity, BinarySensorEntity):
     @property
     def is_on(self) -> bool | None:
         return self.coordinator.data.state.hopper_empty[self.entity_description.index]
+
+
+class KibbleBackupBatteryLowSensor(KibbleEntity, BinarySensorEntity):
+    """Whether the feeder's last backup-battery reading is below `BACKUP_BATTERY_LOW_V`.
+
+    The reading only updates after a power interruption, so this is the verdict on the last one;
+    `None` (unknown) until the feeder has ever measured it."""
+
+    _attr_device_class = BinarySensorDeviceClass.BATTERY
+    _attr_translation_key = "backup_battery_low"
+
+    def __init__(self, coordinator: KibbleCoordinator) -> None:
+        super().__init__(coordinator, "backup_battery_low")
+
+    @property
+    def is_on(self) -> bool | None:
+        mv = self.coordinator.data.state.battery_mv
+        return None if mv is None else mv / 1000 < BACKUP_BATTERY_LOW_V
 
 
 class KibbleCatPresentBinarySensor(KibbleEntity, BinarySensorEntity):

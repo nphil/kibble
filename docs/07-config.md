@@ -355,6 +355,17 @@ after deploying the change below.
 (`hopper_1_empty`/`hopper_2_empty`, `device_class: problem`, `on` = empty per the `< 2` reading
 above). See `appendix-config-layout.json` for the machine-readable offset entries.
 
+### Backup battery (LibreFeed only, v0.30.10)
+
+`librefeed-mcu` decodes the battery field of MCU telemetry `0x02` and `librefeedd`'s `GET /state`
+serves it as top-level `"battery_mv"` and `"battery_at"` (unix seconds), both `null` until a
+reading exists. `FeederState.battery_mv`/`battery_at` feed two feeder-only entities, both enabled
+by default: `sensor.backup_battery_voltage` ("Backup battery", volts, 2 decimals, attribute
+`measured_at` = ISO time; unknown while null) and `binary_sensor.backup_battery_low` ("Backup
+battery low", `device_class: battery`, on below `BACKUP_BATTERY_LOW_V` = 4.8 V, unknown while null).
+The feeder only measures the battery after a power interruption (the field floats near 0 on wall
+power), so both show the last reading, not a live gauge.
+
 ---
 
 ## Appendix: Table A — full pktool debug-string field/type dictionary (228 entries, `.rodata` order)

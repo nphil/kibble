@@ -33,6 +33,9 @@
       "reachable": {
         "name": "Reachable"
       },
+      "backup_battery_low": {
+        "name": "Backup battery low"
+      },
       "hopper_1_empty": {
         "name": "Hopper 1 empty"
       },
@@ -256,6 +259,9 @@
     "sensor": {
       "bowl_fill": {
         "name": "Bowl fill"
+      },
+      "backup_battery_voltage": {
+        "name": "Backup battery"
       },
       "desiccant_days": {
         "name": "Desiccant left"
