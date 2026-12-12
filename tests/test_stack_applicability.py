@@ -177,7 +177,7 @@ EXPECTED_VENDOR: dict[Platform, set[str]] = {
     Platform.BUTTON: {"feed", "feed_hopper_1", "feed_hopper_2", "cancel_feed"},
     Platform.EVENT: set(),
     Platform.SENSOR: {
-        "bowl_fill", "hopper_1_level", "hopper_2_level", "desiccant_days", "firmware",
+        "bowl_fill", "hopper_1_level", "hopper_2_level", "backup_battery_voltage", "desiccant_days", "firmware",
         "ble_firmware", "factor1", "factor2", "schedule", "schedule_card_state", "next_feed",
         "cloud_connection", "control_path", "wifi", "wifi_signal", "last_seen_pet",
         "clips", "last_detection", "detections_today", "recognition", "learning",
@@ -188,7 +188,7 @@ EXPECTED_VENDOR: dict[Platform, set[str]] = {
     Platform.IMAGE: {"last_detection_image", "dish_before", "dish_after"},
     # Static entities only -- `cat_present_*` is dynamic (its own dedicated test below) and the
     # generic sweep here always runs with zero enrolled cats.
-    Platform.BINARY_SENSOR: {"feeding", "eating", "reachable", "hopper_1_empty", "hopper_2_empty"},
+    Platform.BINARY_SENSOR: {"feeding", "eating", "reachable", "backup_battery_low", "hopper_1_empty", "hopper_2_empty"},
 }
 
 # LibreFeed adds every one of `stacks.py`'s `_LIBREFEED_ONLY` rows on top of the vendor set for

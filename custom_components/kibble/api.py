@@ -109,6 +109,13 @@ class KeyEvent:
         )
 
 
+def _int_or_none(value: Any) -> int | None:
+    """`value` as an int when it is a real JSON number (not a bool), else `None`."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return int(value)
+
+
 @dataclass(frozen=True, slots=True)
 class FeederState:
     """One snapshot of the feeder, as reported by `GET /state`."""
@@ -184,6 +191,10 @@ class FeederState:
     drinking: bool = False
     #: SoC die temperature in °C (`GET /state`'s `soc_temp_c`, when reported).
     soc_temp_c: float | None = None
+    #: Last backup-battery reading in mV (`GET /state`'s `battery_mv`) and its unix time
+    #: (`battery_at`). The feeder only measures it after a power interruption; `None` until then.
+    battery_mv: int | None = None
+    battery_at: int | None = None
 
     @property
     def is_fountain(self) -> bool:
@@ -259,6 +270,8 @@ class FeederState:
                 and not isinstance(soc_t, bool)
                 else None
             ),
+            battery_mv=_int_or_none(data.get("battery_mv")),
+            battery_at=_int_or_none(data.get("battery_at")),
         )
 
 

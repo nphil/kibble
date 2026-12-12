@@ -57,7 +57,7 @@ PARALLEL_UPDATES = 0
 class KibbleSensorDescription(SensorEntityDescription):
     """A sensor and how to read it out of a state snapshot."""
 
-    value: Callable[[FeederState], int | str | None]
+    value: Callable[[FeederState], int | float | str | None]
     #: Extra state attributes for this sensor, or `None` for the common "just a value" case.
     attributes: Callable[[FeederState], dict[str, Any]] | None = None
 
@@ -120,6 +120,17 @@ SENSORS: tuple[KibbleSensorDescription, ...] = (
         device_class=SensorDeviceClass.ENUM,
         options=HOPPER_LEVELS,
         value=lambda s: _hopper_level_name(s.hopper_level[1]),
+    ),
+    KibbleSensorDescription(
+        # Backup-battery rail from the MCU telemetry. Only refreshed after a power interruption
+        # (it floats near 0 on wall power), so this is the last reading, not a live gauge.
+        key="backup_battery_voltage",
+        translation_key="backup_battery_voltage",
+        device_class=SensorDeviceClass.VOLTAGE,
+        native_unit_of_measurement=UnitOfElectricPotential.VOLT,
+        suggested_display_precision=2,
+        value=lambda s: None if s.battery_mv is None else round(s.battery_mv / 1000, 2),
+        attributes=lambda s: {"measured_at": _epoch_to_iso(s.battery_at)},
     ),
     KibbleSensorDescription(
         key="desiccant_days",
@@ -536,7 +547,7 @@ class KibbleSensor(KibbleEntity, SensorEntity):
         self.entity_description = description
 
     @property
-    def native_value(self) -> int | str | None:
+    def native_value(self) -> int | float | str | None:
         return self.entity_description.value(self.coordinator.data.state)
 
     @property
