@@ -171,6 +171,12 @@ class _RealAsyncStore:
     async def async_upsert_feed(self, **kwargs) -> None:
         self._sync.upsert_feed(**kwargs)
 
+    async def async_has_vendor_clock_twin(self, ts: int, amount1, amount2) -> bool:
+        return self._sync.has_vendor_clock_twin(ts, amount1, amount2)
+
+    async def async_remove_vendor_clock_copies(self) -> int:
+        return self._sync.remove_vendor_clock_copies()
+
     async def async_invalidate_scene_asset(self, uid: str, old_asset_id: str | None) -> None:
         self._sync.invalidate_scene_asset(uid, old_asset_id)
 
@@ -1323,6 +1329,62 @@ async def test_a_feed_older_than_retention_is_not_ingested_again_after_a_purge(t
 
     assert applied == []
     assert sync.feed_asset_fields(feed_uid("entry1", old)) is None
+
+
+# The 2026-12-15 fallback, as the device reports it: the feeder controller's own record of the
+# backup scheduler's feed, stamped 12 hours early, and the backup stack's capture of the same
+# dispense at the true time.
+_VENDOR_COPY = FeedRecord(
+    ts=1797330310, id="kibble-sched-daily-1725-2026-12-", amount1=1, amount2=0, manual=True, before=None, after=None,
+)
+_VENDOR_TWIN = FeedRecord(
+    ts=1797373521, id="scheduled-1797373514-0", amount1=None, amount2=None, manual=False, before=None, after=None,
+)
+
+
+def _feed_coordinator(applied: list[str]) -> SimpleNamespace:
+    return SimpleNamespace(
+        auto_learn_enabled=True,
+        bowl_fill_settle_pending=lambda: None,
+        retention_cutoff=lambda: 0,
+        async_apply_bowl_fill_feed=lambda feed: applied.append(feed.id),
+        hopper_food=lambda hopper: None,
+        single_hopper=False,
+    )
+
+
+async def test_the_12_hours_early_copy_of_a_feed_on_record_is_never_ingested(tmp_path: Path) -> None:
+    """LibreFeed goes on listing the copy for days after a fallback; ingesting it would put a
+    second, wrongly timed meal in the timeline and count a dispense that never happened."""
+    sync = _SyncStore(tmp_path, "entry1")
+    ingestor, _ = _spied_ingestor(sync)
+    applied: list[str] = []
+    ingestor.coordinator = _feed_coordinator(applied)
+
+    await ingestor.async_ingest([], [_VENDOR_TWIN])
+    await ingestor.async_ingest([], [_VENDOR_COPY, _VENDOR_TWIN])
+    await ingestor.async_ingest([], [_VENDOR_COPY, _VENDOR_TWIN])
+
+    assert sync.feed_asset_fields(feed_uid("entry1", _VENDOR_COPY)) is None
+    assert sync.feed_asset_fields(feed_uid("entry1", _VENDOR_TWIN)) is not None
+    assert applied == [_VENDOR_TWIN.id]
+
+
+async def test_a_copy_stored_before_its_twin_goes_once_the_twin_lands_and_is_not_ingested_again(tmp_path: Path) -> None:
+    sync = _SyncStore(tmp_path, "entry1")
+    ingestor, _ = _spied_ingestor(sync)
+    applied: list[str] = []
+    ingestor.coordinator = _feed_coordinator(applied)
+
+    await ingestor.async_ingest([], [_VENDOR_COPY])
+    assert sync.feed_asset_fields(feed_uid("entry1", _VENDOR_COPY)) is not None, "the only record so far"
+
+    await ingestor.async_ingest([], [_VENDOR_COPY, _VENDOR_TWIN])
+    await ingestor.async_ingest([], [_VENDOR_COPY, _VENDOR_TWIN])
+
+    assert sync.feed_asset_fields(feed_uid("entry1", _VENDOR_COPY)) is None
+    assert sync.feed_asset_fields(feed_uid("entry1", _VENDOR_TWIN)) is not None
+    assert applied == [_VENDOR_COPY.id, _VENDOR_TWIN.id]
 
 
 async def test_ingesting_one_event_returns_nothing(tmp_path: Path) -> None:

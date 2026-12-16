@@ -36,8 +36,10 @@ object when it has one; they raise no alert.
 
 ## Rules (`alerts.py`, pure; `alert_manager.py` runs them)
 
-Re-evaluated after every poll/push frame and every 60 s, so a missed meal raises ten minutes after it was due
-even when no poll arrives.
+Started by the entry's background start-up task (`_async_finish_setup`), first thing and before the
+feeder is polled, so it costs Home Assistant's own start nothing and still runs when the feeder never
+answers. Re-evaluated after every poll/push frame and every 60 s, so a missed meal raises ten minutes
+after it was due even when no poll arrives.
 
 For each enabled schedule entry the latest due time (`HH:MM` in Home Assistant's time zone, today or
 yesterday; DST-safe) is judged:
@@ -67,6 +69,19 @@ Written only when it changes.
 
 The vendor stack's `/events` rows carry no `event_id`; `DetectionEvent.from_json` reads that as 0, and
 ingest used to store them as pictureless "track"/"eat" rows (uid `<entry>-e0-<ts>`). They are no longer
-ingested (see [36-ai-pipeline.md](36-ai-pipeline.md)) and schema v17 cleans the existing ones, plus the
-12-hours-early duplicate of a feed (`kibble-sched-*`, no photos, with a LibreFeed twin 43200 s later with the
-same amounts). The card also never shows "Who is this cat?" for a row with no picture and no cat.
+ingested (see [36-ai-pipeline.md](36-ai-pipeline.md)) and schema v17 removed the existing ones. The card
+also never shows "Who is this cat?" for a row with no picture and no cat.
+
+A feed the backup stack's own scheduler ran (`kibbled`, feed id `kibble-sched-*`) is on record twice: the
+backup stack's capture of it at the true time (`scheduled-<ts>-<n>`, with photos) and the feeder
+controller's own record, stamped by the clock the vendor stack keeps 43200 s behind, so 12 hours early
+and with no photos. The device goes on listing the second one in `/feeds` after LibreFeed is back, for as
+long as the controller remembers the dispense. `store.has_vendor_clock_twin` recognises it (a picture-less
+`kibble-sched-*` feed with another feed 43200 s later, within 120 s, whose amounts agree wherever both are
+known):
+
+- ingest never stores such a copy while its twin is on record (so it is not counted as a dispense either);
+- a copy stored before its twin is removed when a new feed lands (`remove_vendor_clock_copies`);
+- schema v18 removes the one left from 2026-12-15 (v17's rule compared the amounts exactly and missed it).
+
+A `kibble-sched-*` feed with no twin is kept: it is then the only record of that dispense.

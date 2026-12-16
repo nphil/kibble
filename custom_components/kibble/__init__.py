@@ -359,21 +359,25 @@ def _entry_payload(entry: dict) -> dict:
 async def _async_forward_platforms_isolated(
     hass: HomeAssistant, entry: KibbleConfigEntry, platforms: list[Platform]
 ) -> list[Platform]:
-    """Forwards each platform in `platforms` on its own, isolated `async_forward_entry_setups`
-    call, returning whichever ones actually loaded.
+    """Forwards every platform in `platforms` at the same time, each on its own isolated
+    `async_forward_entry_setups` call, returning whichever ones actually loaded (in the order
+    given).
 
     One call per platform -- not one call for the whole list -- deliberately. HA's own
     implementation batches every platform passed to a single call under one
-    `asyncio.gather(...)` with no `return_exceptions=True`; a single-element list is unaffected
-    by (and just as efficient as) that batching, but it means one bad platform (a bad import, a
-    bug in its `async_setup_entry`) fails only that call, not a `gather` shared with every other
-    platform. This is the isolation defect #2 (a removed `UnitOfSignalStrength` import taking
-    down all 51 entities) needed and did not have. A platform that fails is logged and skipped;
-    the rest still load -- see `docs/30-quality-scale-audit.md` for exactly what is, and is
-    not, achievable here.
+    `asyncio.gather(...)` with no `return_exceptions=True`, so one bad platform (a bad import, a
+    bug in its `async_setup_entry`) fails the call it shares with every other platform. This is
+    the isolation defect #2 (a removed `UnitOfSignalStrength` import taking down all 51
+    entities) needed and did not have. A platform that fails is logged and skipped; the rest
+    still load -- see `docs/30-quality-scale-audit.md` for exactly what is, and is not,
+    achievable here.
+
+    The calls run side by side, as HA's own batched call runs its platforms: one after another
+    they made setup wait for each platform's import and base component in turn, at the moment
+    Home Assistant's start-up is busiest.
     """
-    loaded: list[Platform] = []
-    for platform in platforms:
+
+    async def forward(platform: Platform) -> bool:
         try:
             await hass.config_entries.async_forward_entry_setups(entry, [platform])
         except Exception:  # noqa: BLE001 -- deliberately broad, see docstring
@@ -381,9 +385,11 @@ async def _async_forward_platforms_isolated(
                 "Setting up the %s platform failed; other Kibble platforms still loaded",
                 platform,
             )
-        else:
-            loaded.append(platform)
-    return loaded
+            return False
+        return True
+
+    results = await asyncio.gather(*(forward(platform) for platform in platforms))
+    return [platform for platform, ok in zip(platforms, results, strict=True) if ok]
 
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
@@ -527,8 +533,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: KibbleConfigEntry) -> bo
         dino_recognizer.on_progress = store.async_touch_training_generation
     entry.runtime_data = coordinator
     await coordinator.async_setup_store()
+    coordinator.mark_setup("store_open")
+    # Started by `_async_finish_setup`, off the setup path: it reads its saved state first.
     coordinator.alerts = AlertManager(hass, coordinator)
-    await coordinator.alerts.async_start()
     entry.async_on_unload(coordinator.alerts.async_stop)
     last_notified_answers = (await store.async_learning_state())["answers"]
     # Sync enrolled cats (names & coat descriptions) bidirectionally with any already-loaded
@@ -555,6 +562,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: KibbleConfigEntry) -> bo
                 await store.async_touch_training_generation(notify_peers=False)
         except Exception:  # noqa: BLE001
             _LOGGER.debug("Kibble peer cat/gallery sync skipped for %s", peer.entry.title, exc_info=True)
+    coordinator.mark_setup("peers_synced")
     # Fills any blank cat coat description (Contract 3), as its own background task -- never
     # blocking entry setup, since a busy-model deferral (docs/40-vision-judge.md) can now take
     # up to an hour. Started before the first poll so the very first verdicts have a chance
@@ -565,6 +573,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: KibbleConfigEntry) -> bo
 
     loaded = await _async_forward_platforms_isolated(hass, entry, PLATFORMS)
     coordinator.loaded_platforms = loaded
+    coordinator.mark_setup("platforms_forwarded")
     if not loaded:
         raise ConfigEntryNotReady("No Kibble platform could be set up; see the log above")
 
@@ -579,22 +588,30 @@ async def async_setup_entry(hass: HomeAssistant, entry: KibbleConfigEntry) -> bo
     entry.async_on_unload(local_recorder.async_cancel)
     entry.async_on_unload(vision_judge.async_cancel)
 
+    # Resolved by `_async_finish_setup` once the first poll has landed and its entities exist:
+    # that is all setup waits for. The start-up sweeps that follow are not setup's business.
+    first_data: asyncio.Future[None] = hass.loop.create_future()
     startup = entry.async_create_background_task(
         hass,
-        _async_finish_setup(hass, entry, coordinator, clip_linker, vision_judge, coral_recognizer),
+        _async_finish_setup(
+            hass, entry, coordinator, clip_linker, vision_judge, coral_recognizer, first_data
+        ),
         name="kibble first poll and start-up",
     )
     coordinator.startup_task = startup
     await asyncio.wait(
-        {startup}, timeout=max(0.0, SETUP_BUDGET_SECONDS - (hass.loop.time() - started))
+        {startup, first_data},
+        timeout=max(0.0, SETUP_BUDGET_SECONDS - (hass.loop.time() - started)),
+        return_when=asyncio.FIRST_COMPLETED,
     )
-    if not startup.done():
+    if not first_data.done() and not startup.done():
         _LOGGER.info(
             "Kibble's start-up (cat-recognition model, then the feeder's first poll) has not "
             "finished within the %.0f s setup budget; carrying on in the background -- the "
             "feeder's entities appear as soon as it answers",
             SETUP_BUDGET_SECONDS,
         )
+    coordinator.mark_setup("setup_returned")
     return True
 
 
@@ -605,19 +622,34 @@ async def _async_finish_setup(
     clip_linker: ClipLinker,
     vision_judge: VisionJudge,
     coral_recognizer: CoralRecognizer | None,
+    first_data: asyncio.Future[None] | None = None,
 ) -> None:
     """Everything setup would otherwise wait for, as a task the entry owns, in this order: the
-    cat-recognition model, the learning job (it resumes any pass a restart interrupted),
-    CoralHub's own start-up (a task of its own, started here, running beside the poll), the
-    first full poll (retried until the feeder answers), the entities that need its answer, and
-    the start-up work that needs a snapshot. Cancelled by
-    `async_unload_entry`, and by Home Assistant when it stops.
+    alerts (`alert_manager.py`; they read their saved state, then judge every minute whatever
+    the feeder does), the cat-recognition model, the learning job (it resumes any pass a restart
+    interrupted), CoralHub's own start-up (a task of its own, started here, running beside the
+    poll), the first full poll (retried until the feeder answers), the entities that need its
+    answer, and the start-up work that needs a snapshot. Cancelled by `async_unload_entry`, and
+    by Home Assistant when it stops.
+
+    `first_data` is resolved once the poll has landed and its entities, the push channel and
+    retention are in place: `async_setup_entry` waits for that (within its budget) and for
+    nothing after it. `KibbleCoordinator.setup_seconds` (in diagnostics) records when each step
+    finished.
 
     The model comes first because the first poll schedules the first ingest, and a verdict is
     silently skipped while there is no model -- it has to exist by then, exactly as when setup
     built it before the poll. A build that fails is logged and start-up goes on: the feeder, its
     schedule and its feed buttons matter more than cat recognition, and any later rebuild
     (every training change runs one) retries it."""
+    if coordinator.alerts is not None:
+        try:
+            await coordinator.alerts.async_start()
+        except Exception:  # noqa: BLE001 -- the feeder itself must still come up
+            _LOGGER.exception(
+                "Starting Kibble's alerts failed; a missed meal or a fall back to the backup "
+                "software is not reported until the next restart"
+            )
     try:
         await coordinator.engine.async_rebuild_histogram()
     except Exception:  # noqa: BLE001 -- deliberately broad, see docstring
@@ -625,6 +657,7 @@ async def _async_finish_setup(
             "Building Kibble's cat-recognition model failed; cats are not recognised until a "
             "later rebuild (any training change runs one) succeeds"
         )
+    coordinator.mark_setup("model_built")
     if coordinator.learning is not None:
         try:
             await coordinator.learning.async_start()
@@ -651,6 +684,9 @@ async def _async_finish_setup(
     # exists to receive frames. Torn down on unload and on HA stop (see `async_setup_entry`).
     coordinator.async_start_push()
     entry.async_on_unload(coordinator.async_start_retention())
+    coordinator.mark_setup("first_data")
+    if first_data is not None and not first_data.done():
+        first_data.set_result(None)
     # The two restart-survival sweeps are best-effort: nothing is waiting on them any more, so
     # a failure in one is logged and must not stop the other.
     #  - `clip_linker`: relinks every closed eat session from the last `RELINK_LOOKBACK_S` that
@@ -663,6 +699,7 @@ async def _async_finish_setup(
             await sweep()
         except Exception:  # noqa: BLE001 -- deliberately broad, see above
             _LOGGER.exception("A Kibble start-up sweep failed (%s)", sweep.__qualname__)
+    coordinator.mark_setup("startup_done")
 
 
 async def _async_coral_startup(
