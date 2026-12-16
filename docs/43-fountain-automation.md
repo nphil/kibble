@@ -39,7 +39,7 @@ now *named* "Quiet hours"; the card finds entities by `translation_key`, never b
 | `fountain_beeps` | switch | Beeps | `switch.plant_room_founty_beeps` | `sound_enable` |
 | `fountain_next_flush` | sensor (timestamp) | Next tray flush | `sensor.plant_room_founty_next_tray_flush` (nphil's HA: `…_next_flush`) | attrs `waiting_for`, `last_flush` |
 | `fountain_last_refill` | sensor (timestamp) | Last tray refill | `sensor.plant_room_founty_last_tray_refill` | attrs `waiting_for`, `paused_until`, `refills_24h` |
-| `fountain_problem` | binary_sensor (problem) | Problem | `binary_sensor.plant_room_founty_problem` | attrs `alerts`, `message` |
+| `fountain_problem` | binary_sensor (problem) | Problem | `binary_sensor.plant_room_founty_problem` | attrs `alerts` (device codes plus `fallback_mode`), `message`, `since`, `daemon_restarts`, `last_heal`; see [44](44-feeder-alerts.md) |
 | `fountain_clear_alerts` | button | Clear alerts | `button.plant_room_founty_clear_alerts` | `POST /fountain/clear_alerts` |
 | `fountain_clean_percent` / `fountain_waste_percent` | sensor (%) | Clean tank level / Waste tank level | `sensor.plant_room_founty_clean_tank_level` / `…_waste_tank_level` | read-only; beside the enum "Clean tank" / "Waste tank" |
 

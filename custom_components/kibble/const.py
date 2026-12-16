@@ -208,6 +208,10 @@ MAX_CLIP_SECONDS = 30
 ISSUE_FEEDER_UNRESPONSIVE = "feeder_unresponsive"
 ISSUE_FEEDER_UNRESPONSIVE_SINCE_START = "feeder_unresponsive_since_start"
 ISSUE_LEARNING_FAILING = "learning_failing"
+# Repairs issues the feeder alert rules raise (alerts.py): translation key == alert code.
+ISSUE_FALLBACK_MODE = "fallback_mode"
+ISSUE_MEAL_MISSED = "meal_missed"
+ISSUE_MEAL_SHORT = "meal_short"
 
 SERVICE_BEEP = "beep"
 

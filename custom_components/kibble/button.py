@@ -224,6 +224,7 @@ def _add_entities(
         for d in MARK_HOPPER_FULL
         if applies_to(Platform.BUTTON, d.key, stack)
     )
+    entities.append(KibbleFeederClearAlertsButton(coordinator))
     async_add_entities(entities)
 
 
@@ -295,6 +296,26 @@ class KibbleCancelButton(KibbleEntity, ButtonEntity):
             await self.coordinator.async_cancel_feed()
         except KibbleError as err:
             raise_agent_action_failed("Cancel", err)
+
+
+class KibbleFeederClearAlertsButton(KibbleEntity, ButtonEntity):
+    """Acknowledge the feeder's missed/short-meal alerts: meals due up to now are no longer judged
+    (`alerts.py`). Local only -- nothing is sent to the feeder -- so it is available even while the
+    feeder is unreachable, exactly when such an alert is most likely. `fallback_mode` is not
+    cleared by it: it stays until LibreFeed is back."""
+
+    _attr_translation_key = "feeder_clear_alerts"
+
+    def __init__(self, coordinator) -> None:
+        super().__init__(coordinator, "feeder_clear_alerts")
+
+    @property
+    def available(self) -> bool:
+        return True
+
+    async def async_press(self) -> None:
+        if self.coordinator.alerts is not None:
+            await self.coordinator.alerts.async_acknowledge()
 
 
 class KibbleBeepButton(KibbleEntity, ButtonEntity):

@@ -90,6 +90,7 @@ Entities are grouped under one device per feeder.
 | Feeder buttons | Pairing button, button 1 and button 2 as events |
 | Settings | Detection and sound switches, sensitivity numbers, quiet-hours text fields, camera indicator, selected sound. Many of these are disabled until you turn them on. |
 | Wi-Fi and health | Wi-Fi network picker, Wi-Fi signal, cloud connection, firmware, control path, stored clips |
+| Alerts | A "Problem" sensor (feeder and fountain) that turns on, with a Repairs issue and a notification, when the device is running its backup software or a scheduled meal was not dispensed or came out short; "Clear alerts" button. See `docs/44-feeder-alerts.md` |
 | Stack | A select that switches the feeder between the Petkit stack and KibbleOS (it reboots the feeder) |
 
 Actions: `kibble.feed`, `kibble.cancel_feed`, `kibble.schedule_set`, `kibble.schedule_add`,

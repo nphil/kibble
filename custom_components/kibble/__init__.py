@@ -15,6 +15,7 @@ from homeassistant.helpers import config_validation as cv, device_registry as dr
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.typing import ConfigType
 
+from .alert_manager import AlertManager
 from .api import KibbleClient, KibbleCueCooldownError, KibbleError, KibbleSpeakerBusyError
 from .const import (
     ATTR_AMOUNT,
@@ -526,6 +527,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: KibbleConfigEntry) -> bo
         dino_recognizer.on_progress = store.async_touch_training_generation
     entry.runtime_data = coordinator
     await coordinator.async_setup_store()
+    coordinator.alerts = AlertManager(hass, coordinator)
+    await coordinator.alerts.async_start()
+    entry.async_on_unload(coordinator.alerts.async_stop)
     last_notified_answers = (await store.async_learning_state())["answers"]
     # Sync enrolled cats (names & coat descriptions) bidirectionally with any already-loaded
     # sibling Kibble entries so Feeder and Founty share the same household cat roster regardless
