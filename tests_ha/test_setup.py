@@ -28,7 +28,7 @@ import numpy as np
 import pytest
 from homeassistant.config_entries import SOURCE_USER, ConfigEntryState
 from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
-from homeassistant.core import HomeAssistant
+from homeassistant.core import CoreState, HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import device_registry as dr, entity_registry as er, issue_registry as ir
@@ -1258,6 +1258,59 @@ async def test_setup_waits_for_the_feeders_first_data_but_not_for_the_start_up_s
     await coordinator.startup_task
     assert coordinator.setup_seconds["startup_done"] >= seconds["setup_returned"]
     await hass.async_block_till_done()  # the first poll's ingest pass, which uses the store
+
+
+async def test_while_home_assistant_is_starting_setup_does_not_wait_for_the_feeder(
+    hass: HomeAssistant, enable_custom_integrations: None, feeder_door: _FeederDoor
+) -> None:
+    """At a real restart the feeder's first data landed 7.9 s after setup began (the model build
+    comes first), so waiting out the 5 s budget only held Home Assistant's own start for nothing.
+    While Home Assistant is starting, setup now returns as soon as its own local work is done;
+    the entities still appear when the feeder answers."""
+    assert await async_setup_component(hass, DOMAIN, {})
+    hass.set_state(CoreState.not_running)  # as during Home Assistant's own start
+    entry = _make_entry()
+    entry.add_to_hass(hass)
+
+    async with asyncio.timeout(SETUP_BUDGET_SECONDS / 2):  # a regression waits out the budget
+        assert await hass.config_entries.async_setup(entry.entry_id)
+
+    assert entry.state is ConfigEntryState.LOADED
+    coordinator = entry.runtime_data
+    assert coordinator.data is None and not coordinator.startup_task.done()
+    assert set(coordinator.loaded_platforms) == set(PLATFORMS)
+    assert "first_data" not in coordinator.setup_seconds
+
+    feeder_door.open.set()  # the feeder answers while Home Assistant is still starting
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert coordinator.data is not None
+    assert er.async_get(hass).async_get_entity_id("button", DOMAIN, f"{SERIAL}_feed") is not None
+    assert coordinator.setup_seconds["first_data"] >= coordinator.setup_seconds["setup_returned"]
+    hass.set_state(CoreState.running)
+
+
+async def test_the_later_entry_syncs_the_households_cats_off_the_setup_path(
+    hass: HomeAssistant, enable_custom_integrations: None, fake_agent: FakeFeeder
+) -> None:
+    """Feeder and Founty share one cat roster: the entry that comes up later copies the cats both
+    ways. That was awaited inside setup (2.5 s at a real restart); it now runs in the start-up
+    task -- after the platforms are forwarded, before the first poll creates the entities."""
+    first = _make_entry()
+    first.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(first.entry_id)
+    await hass.async_block_till_done()
+    await first.runtime_data.store.async_add_cat("Kitty")
+
+    second = _make_entry(entry_id=SECOND_ENTRY_ID, unique_id=SERIAL + "-2")
+    second.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(second.entry_id)
+
+    coordinator = second.runtime_data
+    assert [cat["name"] for cat in await coordinator.store.async_cats()] == ["Kitty"]
+    seconds = coordinator.setup_seconds
+    assert seconds["platforms_forwarded"] <= seconds["peers_synced"] <= seconds["first_data"]
+    await hass.async_block_till_done()
 
 
 async def test_a_coralhub_that_never_answers_delays_neither_setup_nor_the_feeders_entities(

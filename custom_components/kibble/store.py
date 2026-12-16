@@ -4387,6 +4387,11 @@ class KibbleStore:
         self._suppress_peer_notify = False
 
     @property
+    def is_open(self) -> bool:
+        """Whether `async_setup` has opened the database: until then nothing can be read from it."""
+        return self._sync is not None
+
+    @property
     def media_dir(self) -> Path:
         """Directory holding archived evidence media and locally recorded clips."""
         return self._root / "media"

@@ -80,7 +80,9 @@ returned. This feeder's first poll is a dozen serial calls to a slow device (8â€
 measured at a real restart), and `async_setup_entry` used to await it, so one slow feeder held
 the whole restart up. Now:
 
-- `async_setup_entry` returns within `SETUP_BUDGET_SECONDS` (5 s) however the feeder is doing.
+- `async_setup_entry` returns within `SETUP_BUDGET_SECONDS` (5 s) however the feeder is doing, and
+  since 0.30.13 does not wait for the feeder at all while Home Assistant itself is starting (see
+  "What setup waits for, measured" below).
   Measured against the previous release in the same harness: a feeder that never answers held
   setup for 25.7 s and then failed into a setup retry; one taking 1.4 s per call held it 19.3 s.
   Both now return in 5.0 s with the entry loaded.
@@ -150,14 +152,44 @@ the whole restart up. Now:
     reading their saved state is not on the setup path and they still run when the feeder never
     answers;
   - `KibbleCoordinator.setup_seconds` records, in seconds from the start of setup, when each step
-    finished: `store_open`, `peers_synced`, `platforms_forwarded`, `setup_returned` (what Home
-    Assistant's start waited for) and `model_built`, `first_data`, `startup_done` (background).
-    It is in the entry's diagnostics under `coordinator.setup_seconds`, so every later restart can
-    be checked without a debugger. The peer cat sync is still awaited in setup; its cost is the
-    gap between `store_open` and `peers_synced`.
+    finished. It is in the entry's diagnostics under `coordinator.setup_seconds`, so every later
+    restart can be checked without a debugger.
+
+  **Result, measured at the 10:05 EST restart on 2026-12-16 (0.30.12): 4.1 s, 11th of 215** (Home
+  Assistant's whole start took 49 s that time against 40 s and 47 s before: other integrations set
+  that number, `twinkly` alone took 41 s). `setup_seconds` showed where the 4.1 s went:
+
+  | Step | Cat Feeder | Founty | Note |
+  |---|---|---|---|
+  | `store_open` | 0.09 | 0.07 | |
+  | `peers_synced` | 2.58 | 0.07 | the household cat sync, run by the entry that comes up later: 2.5 s |
+  | `platforms_forwarded` | 3.48 | 3.48 | mostly waiting for shared base platforms, which Home Assistant does not count |
+  | `setup_returned` | 5.01 | 5.00 | the whole budget: the first data came too late to be waited for |
+  | `model_built` | 7.24 | 7.65 | background |
+  | `first_data` | 7.86 | 7.93 | background |
+  | `startup_done` | 13.89 | 12.24 | background |
+
+  So the feeder's 4.1 s was 0.1 s opening the store, 2.5 s syncing cats and 1.5 s waiting for a
+  first poll that the model build (3.7 s under start-up load) had pushed past the budget.
+- **Nothing awaited at Home Assistant's start but local work (0.30.13).** Two changes remove both:
+  - the household cat sync runs in the start-up task (`_async_sync_household_cats`), after the
+    alerts and before the model build. Setup only notes which sibling entries already have their
+    store open (`KibbleStore.is_open`), which is what decided who syncs before: the entry that
+    comes up later, both ways;
+  - setup waits for the feeder's first data only when Home Assistant is already running (a new
+    entry, a reload, a stack change), where it brings the entry back with its entities in place.
+    While Home Assistant is starting it returns as soon as the platforms are forwarded; the
+    entities appear when the poll lands, as they did at the measured start (2.9 s after setup had
+    given up waiting).
+
+  `setup_seconds` steps since 0.30.13: `store_open`, `platforms_forwarded`, `setup_returned` are
+  what setup itself does; `peers_synced`, `model_built`, `first_data`, `startup_done` are
+  background (`first_data` precedes `setup_returned` only when setup waited for it). Not yet
+  measured at a real restart: check `integration/setup_info` and `setup_seconds` after the next one.
 
 Tests: `tests_ha/test_setup.py` (setup within budget with a never-answering feeder or CoralHub,
-setup not waiting for the start-up sweeps,
+setup not waiting for the start-up sweeps, no wait for the feeder while Home Assistant is
+starting, the later entry syncing the household's cats from the start-up task,
 entities when the poll lands later, nothing written to the feeder meanwhile, background retry of
 refused polls, unload while the poll or CoralHub is pending, the model built before the first
 poll and a slow or failing build, the repair raised / kept / cleared against the real issue
