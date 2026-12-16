@@ -48,7 +48,7 @@ if TYPE_CHECKING:
 
 _LOGGER = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 16
+SCHEMA_VERSION = 17
 
 MEDIA_CAP_BYTES = 2 * 1024 * 1024 * 1024  # 2 GiB guard, docs/36-ai-pipeline.md
 MEDIA_CAP_TARGET_RATIO = 0.9  # purge down to 90% of the cap, not to the line
@@ -799,6 +799,10 @@ class _SyncStore:
             # Schema version 16: the hourly purge/re-ingest bug (fixed in 0.30.8) fed old feeds
             # into the bowl-fill learning as fresh dispenses; start the learned rates over once.
             self.conn.execute("DELETE FROM meta WHERE key LIKE 'bowl_fill_per_portion:%'")
+        if old_version < 17:
+            # Schema version 17: while the feeder ran the vendor stack (a fallback from LibreFeed)
+            # its id-less `/events` rows and its 12-hours-early clock leaked into the timeline.
+            self._cleanup_vendor_stack_junk()
         if row is None:
             self.conn.execute(
                 "INSERT INTO meta(key, value) VALUES ('schema_version', ?)", (str(SCHEMA_VERSION),)
@@ -808,6 +812,65 @@ class _SyncStore:
                 "UPDATE meta SET value=? WHERE key='schema_version'", (str(SCHEMA_VERSION),)
             )
         self.conn.commit()
+
+    #: How far behind the true time the feeder controller's clock is set while the vendor stack
+    #: runs, so a feed it logs lands this far before the same feed's real timestamp.
+    _VENDOR_CLOCK_LAG_S = 43200
+
+    def _cleanup_vendor_stack_junk(self) -> int:
+        """Remove what the vendor stack left behind during a fallback from LibreFeed (2026-12-15):
+
+        - visit/eat/track rows with no device event id (`device_event_id` 0 -- `ingest.py` no
+          longer ingests them), no cat, no picture, no photo, no clip, no review and no children:
+          they only ever showed as "Who is this cat?" with nothing to look at;
+        - feed rows the vendor stack logged by its own schedule id (`kibble-sched-*`) with no
+          photos, whose twin LibreFeed logged correctly (same amounts, `_VENDOR_CLOCK_LAG_S`
+          later, within two minutes) -- the 12-hours-early duplicate of a real feed.
+
+        Every condition is required, so a row with a cat, a picture, a review or a non-zero event
+        id is never touched. Returns how many rows were removed."""
+        junk_events = [
+            r["uid"]
+            for r in self.conn.execute(
+                """
+                SELECT e.uid FROM events e
+                WHERE e.device_event_id = 0 AND e.cat IS NULL AND e.reviewed = 0
+                  AND e.scene IS NULL AND e.before IS NULL AND e.after IS NULL
+                  AND e.clip_id IS NULL AND e.parent_uid IS NULL
+                  AND NOT EXISTS (SELECT 1 FROM samples s WHERE s.event_uid = e.uid)
+                  AND NOT EXISTS (SELECT 1 FROM events c WHERE c.parent_uid = e.uid)
+                """
+            ).fetchall()
+        ]
+        for uid in junk_events:
+            self._delete_event(uid)
+            self.conn.execute("DELETE FROM learning_queue WHERE session_uid=?", (uid,))
+            self.conn.execute("DELETE FROM recognizer_agreement WHERE event_uid=?", (uid,))
+        junk_feeds = [
+            r["uid"]
+            for r in self.conn.execute(
+                """
+                SELECT f.uid FROM feeds f
+                WHERE f.device_feed_id LIKE 'kibble-sched-%'
+                  AND f.before IS NULL AND f.after IS NULL
+                  AND EXISTS (
+                    SELECT 1 FROM feeds t
+                    WHERE t.uid != f.uid AND t.device_feed_id NOT LIKE 'kibble-sched-%'
+                      AND t.ts BETWEEN f.ts + ? - 120 AND f.ts + ? + 120
+                      AND t.amount1 IS f.amount1 AND t.amount2 IS f.amount2
+                  )
+                """,
+                (self._VENDOR_CLOCK_LAG_S, self._VENDOR_CLOCK_LAG_S),
+            ).fetchall()
+        ]
+        for uid in junk_feeds:
+            self._delete_feed(uid)
+        if junk_events or junk_feeds:
+            _LOGGER.info(
+                "Removed %d id-less vendor-stack event row(s) and %d 12-hours-early feed row(s)",
+                len(junk_events), len(junk_feeds),
+            )
+        return len(junk_events) + len(junk_feeds)
 
     def _migrate_v10(self) -> None:
         """Replace reviewed v1 per-track lanes with the session's reviewed cat set."""
@@ -1549,6 +1612,40 @@ class _SyncStore:
             (f"bowl_fill_per_portion:{bucket}", f"{fill_per_portion!r},{samples}"),
         )
         self.conn.commit()
+
+    # --- feeder alerts (alerts.py) -----------------------------------------------------------
+
+    def get_alert_state(self) -> dict[str, Any]:
+        """The alert module's small durable record (`alerts.AlertState`): the same kind of
+        keyed value `bowl_fill_per_portion:*` is, kept in `meta`. An unreadable value counts as
+        none."""
+        row = self.conn.execute("SELECT value FROM meta WHERE key='alerts_state'").fetchone()
+        if row is None:
+            return {}
+        try:
+            value = json.loads(row["value"])
+        except (TypeError, ValueError):
+            return {}
+        return value if isinstance(value, dict) else {}
+
+    def set_alert_state(self, state: Mapping[str, Any]) -> None:
+        self.conn.execute(
+            "INSERT INTO meta(key, value) VALUES ('alerts_state', ?) "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            (json.dumps(state, separators=(",", ":"), sort_keys=True),),
+        )
+        self.conn.commit()
+
+    def feed_rows_since(self, since_ts: int) -> list[dict[str, Any]]:
+        """Every stored feed at or after `since_ts`, oldest first -- the alert rules' proof that a
+        scheduled meal was really dispensed, readable while the feeder is not."""
+        return [
+            dict(r)
+            for r in self.conn.execute(
+                "SELECT ts, amount1, amount2, portions, scheduled FROM feeds WHERE ts>=? ORDER BY ts",
+                (since_ts,),
+            ).fetchall()
+        ]
 
     # --- reclassification candidates --------------------------------------------------------
 
@@ -4385,6 +4482,15 @@ class KibbleStore:
 
     async def async_set_bowl_fill_learning(self, bucket: str, fill_per_portion: float, samples: int) -> None:
         await self._run(lambda: self._sync.set_bowl_fill_learning(bucket, fill_per_portion, samples))
+
+    async def async_get_alert_state(self) -> dict[str, Any]:
+        return await self._run(self._sync.get_alert_state)
+
+    async def async_set_alert_state(self, state: Mapping[str, Any]) -> None:
+        await self._run(self._sync.set_alert_state, state)
+
+    async def async_feed_rows_since(self, since_ts: int) -> list[dict[str, Any]]:
+        return await self._run(self._sync.feed_rows_since, since_ts)
 
     async def async_events_for_reclassify(self, cutoff: int) -> list[str]:
         return await self._run(self._sync.events_for_reclassify, cutoff)

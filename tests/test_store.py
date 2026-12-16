@@ -2433,3 +2433,83 @@ def test_v10_migration_recovers_all_photos_and_keeps_reviewed_subject_and_photo_
     assert migrated.identity_summary().cats["Kitty"].last_meal == start
     version = migrated.conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()
     assert version["value"] == str(SCHEMA_VERSION)
+
+
+# --- schema 17: what the vendor-stack fallback of 2026-12-15 left in the timeline ------------------
+
+
+def _junk_event(store: _SyncStore, ts: int, kind: str = "track", **overrides) -> str:
+    """An `e0` row the way the real timeline had them: no event id, no picture, no cat."""
+    uid = f"entry1-e0-{ts}"
+    _insert_event(store, uid, ts, kind=kind, device_event_id=0, **overrides)
+    return uid
+
+
+def _feed(store: _SyncStore, device_feed_id: str, ts: int, a1: int | None, a2: int | None, **kw) -> str:
+    uid = f"entry1-f{device_feed_id}-{ts}"
+    store.upsert_feed(
+        uid=uid, device_feed_id=device_feed_id, ts=ts, portions=float((a1 or 0) + (a2 or 0)),
+        scheduled=kw.get("scheduled", False), confirmed=True, before=kw.get("before"), after=kw.get("after"),
+        amount1=a1, amount2=a2, food1=None, food2=None, single=None,
+    )
+    return uid
+
+
+def _uids(store: _SyncStore, table: str) -> set[str]:
+    return {r["uid"] for r in store.conn.execute(f"SELECT uid FROM {table}")}
+
+
+def _as_schema_16(tmp_path: Path, store: _SyncStore) -> _SyncStore:
+    store.conn.execute("UPDATE meta SET value='16' WHERE key='schema_version'")
+    store.conn.commit()
+    store.conn.close()
+    return _SyncStore(tmp_path, "entry1")  # the first open after the update
+
+
+def test_the_schema_17_migration_removes_the_id_less_vendor_rows_and_the_early_duplicate_feed(tmp_path: Path) -> None:
+    store = _SyncStore(tmp_path, "entry1")
+    junk = {_junk_event(store, ts, kind) for ts, kind in ((1797373520, "track"), (1797380000, "eat"), (1797398789, "track"))}
+    # Rows that must survive: a real LibreFeed visit with no picture yet (non-zero event id), an
+    # id-less row that has a picture, a cat, a review, a sample or is the child of another row.
+    real = {"entry1-e7-1797373530"}
+    _insert_event(store, "entry1-e7-1797373530", 1797373530, device_event_id=7)
+    with_scene = _junk_event(store, 1797374000, scene="2026-12-15/e0-scene.jpg")
+    with_cat = _junk_event(store, 1797375000)
+    store.conn.execute("UPDATE events SET cat='Kitty' WHERE uid=?", (with_cat,))
+    reviewed = _junk_event(store, 1797376000)
+    store.conn.execute("UPDATE events SET reviewed=1 WHERE uid=?", (reviewed,))
+    with_sample = _junk_event(store, 1797377000)
+    _insert_sample(store, f"{with_sample}-s0", with_sample, 1797377000)
+    parent = _junk_event(store, 1797378000)
+    child = _junk_event(store, 1797378100, kind="eat")
+    store.conn.execute("UPDATE events SET parent_uid=? WHERE uid=?", (parent, child))
+    store.conn.execute("INSERT INTO learning_queue(session_uid) VALUES (?)", (next(iter(junk)),))
+
+    dup = _feed(store, "kibble-sched-daily-1725-2026-12-", 1797330310, 1, None)
+    twin = _feed(store, "scheduled-1797373514-0", 1797373521, 1, None, scheduled=True,
+                 before="2026-12-16/b.h264", after="2026-12-16/a.h264")
+    other = _feed(store, "sched-1789879556-2026-12-16", 1797402727, 2, 4, scheduled=True)
+    vendor_real = _feed(store, "kibble-sched-daily-1830-2026-12-", 1797300000, 1, None)  # no twin: really happened
+    manual_same = _feed(store, "manual-1", 1797330310 + 43200, 3, None)  # a different amount from `dup`
+    store.conn.commit()
+
+    store = _as_schema_16(tmp_path, store)
+
+    survivors = _uids(store, "events")
+    assert survivors == real | {with_scene, with_cat, reviewed, with_sample, parent, child}
+    assert not (junk & survivors)
+    assert _uids(store, "feeds") == {twin, other, vendor_real, manual_same}
+    assert dup not in _uids(store, "feeds")
+    assert store.conn.execute("SELECT COUNT(*) AS n FROM learning_queue").fetchone()["n"] == 0
+    assert store.conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()["value"] == str(SCHEMA_VERSION)
+
+
+def test_the_cleanup_runs_once_so_a_later_id_less_row_is_left_to_the_ingest_gate(tmp_path: Path) -> None:
+    store = _SyncStore(tmp_path, "entry1")
+    store.conn.close()
+    store = _SyncStore(tmp_path, "entry1")
+    later = _junk_event(store, 1797400000)
+    store.conn.close()
+
+    store = _SyncStore(tmp_path, "entry1")  # an ordinary later open: schema already 17
+    assert later in _uids(store, "events")

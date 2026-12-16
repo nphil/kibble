@@ -55,6 +55,7 @@ be recovered, that is stated rather than guessed — read those gaps as gaps.
 - [34-bowl-fill-surplus.md](34-bowl-fill-surplus.md) — hopper-fill refresh without the cloud: one mechanism ruled out live, what's still open
 
 - [43-fountain-automation.md](43-fountain-automation.md) — fountain automatic care: refill, flush, water change, flow modes, quiet hours, alerts
+- [44-feeder-alerts.md](44-feeder-alerts.md) — the Problem sensors: backup-software fallback, missed and short meals, Repairs and notifications
 
 **Appendices** — [inventory](appendix-inventory.md), [prior art](appendix-prior-art.md),
 [Localkit's cloud protocol](appendix-localkit.md), [NPU research](appendix-npu-research.md),

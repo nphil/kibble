@@ -50,7 +50,7 @@ _FLUSH_INTENSITY_ALIASES: dict[str, str] = {
 }
 
 # Plain-language sentence for each alert code the fountain firmware can raise
-# (`GET /state` -> `alerts`). Shown by `binary_sensor.fountain_problem`.
+# (`GET /state` -> `alerts`). Shown by `binary_sensor.fountain_problem` (`binary_sensor.py` `KibbleProblemSensor`).
 ALERT_MESSAGES: dict[str, str] = {
     "refill_timeout": "The tray did not fill. Check the clean tank and its hose.",
     "refill_frequent": "The tray keeps needing water. Check for a leak.",

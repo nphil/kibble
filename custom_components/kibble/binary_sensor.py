@@ -146,15 +146,6 @@ FOUNTAIN_BINARY_SENSORS: tuple[KibbleFountainBinarySensorDescription, ...] = (
         entity_registry_enabled_default=False,
         value=lambda f: f.heating,
     ),
-    # On while the fountain reports at least one alert (clear them with the "Clear alerts"
-    # button). Enabled by default -- it is the one thing the card's alert banner reads.
-    KibbleFountainBinarySensorDescription(
-        key="fountain_problem",
-        translation_key="fountain_problem",
-        device_class=BinarySensorDeviceClass.PROBLEM,
-        value=lambda f: bool(f.alerts),
-        attributes=lambda f: {"alerts": list(f.alerts), "message": alert_message(f.alerts)},
-    ),
 )
 
 
@@ -191,6 +182,7 @@ def _add_entities(
             KibbleFountainBinarySensor(coordinator, d) for d in FOUNTAIN_BINARY_SENSORS
         ]
         entities.append(KibbleReachableBinarySensor(coordinator))
+        entities.append(KibbleProblemSensor(coordinator, "fountain_problem"))
         async_add_entities(entities)
     else:
         entities = [
@@ -206,6 +198,7 @@ def _add_entities(
             if applies_to(Platform.BINARY_SENSOR, d.key, stack)
         )
         entities.append(KibbleBackupBatteryLowSensor(coordinator))
+        entities.append(KibbleProblemSensor(coordinator, "feeder_problem"))
         async_add_entities(entities)
 
     if not applies_to(Platform.BINARY_SENSOR, "cat_present", stack):
@@ -264,6 +257,63 @@ class KibbleEatingSensor(KibbleEntity, BinarySensorEntity):
     @property
     def is_on(self) -> bool:
         return self.coordinator.data.state.eating
+
+
+class KibbleProblemSensor(KibbleEntity, BinarySensorEntity):
+    """On while something needs the owner's attention: the one thing the card's alert banner reads.
+
+    `alerts` lists the codes, in plain words under `message`:
+
+    - `fallback_mode` (both devices): running the vendor software although LibreFeed has run on it
+      before -- scheduled meals may not match the user's schedule;
+    - `meal_missed` / `meal_short` (feeder): a scheduled meal was not dispensed, or came out short,
+      with the meal under `meal`;
+    - the fountain firmware's own codes (`refill_timeout`, `pump_fault`, ...).
+
+    The meal/fallback rules live in `alerts.py` and run in `alert_manager.py`; this entity only
+    shows their latest answer. It is deliberately always available: "the meal was not dispensed"
+    matters most when the device is unreachable, so it never goes unavailable with the poll (the
+    fountain's own device codes are only included while the last poll succeeded).
+    `daemon_restarts` / `last_heal` come from the device's `watchdog` object when it has one; they
+    raise no alert.
+    """
+
+    _attr_device_class = BinarySensorDeviceClass.PROBLEM
+
+    def __init__(self, coordinator: KibbleCoordinator, key: str) -> None:
+        super().__init__(coordinator, key)
+        self._attr_translation_key = key
+
+    @property
+    def available(self) -> bool:
+        return True
+
+    def _device_alerts(self) -> tuple[str, ...]:
+        data = self.coordinator.data
+        if not data.state.is_fountain or not self.coordinator.last_update_success:
+            return ()
+        return data.fountain.alerts
+
+    @property
+    def is_on(self) -> bool:
+        manager = self.coordinator.alerts
+        return bool(self._device_alerts()) or (manager is not None and bool(manager.snapshot))
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        manager = self.coordinator.alerts
+        device = self._device_alerts()
+        alerts = list(manager.snapshot.codes if manager is not None else ())
+        alerts.extend(code for code in device if code not in alerts)
+        messages = [m for m in (manager.message() if manager is not None else None, alert_message(device)) if m]
+        attrs: dict[str, Any] = {"alerts": alerts, "message": " ".join(messages) or None}
+        if manager is not None:
+            attrs.update(manager.attributes())
+        watchdog = getattr(self.coordinator.data.state, "raw", {}).get("watchdog")
+        if isinstance(watchdog, dict):
+            attrs["daemon_restarts"] = watchdog.get("daemon_restarts")
+            attrs["last_heal"] = watchdog.get("last_heal")
+        return attrs
 
 
 class KibbleReachableBinarySensor(KibbleEntity, BinarySensorEntity):

@@ -54,6 +54,12 @@
       },
       "fountain_heating": {
         "default": "mdi:radiator"
+      },
+      "feeder_problem": {
+        "default": "mdi:alert-circle-outline",
+        "state": {
+          "off": "mdi:check-circle-outline"
+        }
       }
     },
     "button": {
@@ -109,6 +115,9 @@
         "default": "mdi:water-plus-outline"
       },
       "fountain_clear_alerts": {
+        "default": "mdi:bell-check-outline"
+      },
+      "feeder_clear_alerts": {
         "default": "mdi:bell-check-outline"
       },
       "fountain_reset_cube": {

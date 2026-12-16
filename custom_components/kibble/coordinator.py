@@ -200,6 +200,7 @@ from .push import Frame, KibblePush, KibblePushClosed, KibblePushUnsupported, me
 from .stacks import Stack, detect_stack
 
 if TYPE_CHECKING:
+    from .alert_manager import AlertManager
     from .learning import LearningManager
 
 _LOGGER = logging.getLogger(__name__)
@@ -412,6 +413,9 @@ async def _resolve_media_to_pcm(
 class KibbleCoordinator(DataUpdateCoordinator[KibbleData]):
     """Keeps one feeder's state fresh."""
 
+    #: The alert rules' runner (`alert_manager.py`), attached by `__init__.py` once the store is open.
+    alerts: AlertManager | None = None
+
     def __init__(
         self,
         hass: HomeAssistant,
@@ -570,6 +574,8 @@ class KibbleCoordinator(DataUpdateCoordinator[KibbleData]):
         first, so it can no longer start a CoralHub task after we have looked for one."""
         if self.learning is not None:
             await self.learning.async_stop()
+        if self.alerts is not None:
+            await self.alerts.async_stop()
         refresh, self._snapshot_task = self._snapshot_task, None
         self._snapshot_dirty = False
         if refresh is not None and not refresh.done():
@@ -713,9 +719,11 @@ class KibbleCoordinator(DataUpdateCoordinator[KibbleData]):
         self._handle_poll_success()
         self.async_set_updated_data(data)
         if "events" in frame.fields or "feeds" in frame.fields:
-            self._schedule_ingest(data.events, data.feeds)
+            self._schedule_ingest(data)
+            self._request_alert_evaluation()
         if "schedule" in frame.fields:
             self._ingest_skips(data.schedule.skips)
+            self._request_alert_evaluation()
 
     async def _async_update_data(self) -> KibbleData:
         try:
@@ -725,9 +733,14 @@ class KibbleCoordinator(DataUpdateCoordinator[KibbleData]):
             return self._handle_poll_failure(err)
         self._handle_poll_success()
         self._check_stack_change(data)
-        self._schedule_ingest(data.events, data.feeds)
+        self._schedule_ingest(data)
+        self._request_alert_evaluation()
         self._ingest_skips(data.schedule.skips)
         return data
+
+    def _request_alert_evaluation(self) -> None:
+        if self.alerts is not None:
+            self.alerts.request_evaluate()
 
     def _ingest_skips(self, skips: Sequence[SkippedFeed]) -> None:
         """Copies skipped scheduled feeds the feeder reports into the store (it keeps only its
@@ -749,11 +762,15 @@ class KibbleCoordinator(DataUpdateCoordinator[KibbleData]):
         self._skips_seen.update(_skip_uid(s) for s in fresh)
         await self.async_refresh_identity_snapshot()
 
-    def _schedule_ingest(
-        self, events: Sequence[DetectionEvent], feeds: Sequence[FeedRecord]
-    ) -> None:
+    def _schedule_ingest(self, data: KibbleData) -> None:
+        events: Sequence[DetectionEvent] = data.events
+        if data.detected_stack is Stack.VENDOR:
+            # The vendor stack's `/events` is not the AI pipeline's journal (no event ids, no
+            # photos, no identity evidence); only its `/feeds` is ingested -- see
+            # `Ingestor.async_ingest`, which also drops any id-less row on its own.
+            events = ()
         if self._ingest_task is None or self._ingest_task.done():
-            self._ingest_task = self.hass.async_create_task(self._async_run_ingest(events, feeds))
+            self._ingest_task = self.hass.async_create_task(self._async_run_ingest(events, data.feeds))
 
     async def _async_run_ingest(
         self, events: Sequence[DetectionEvent], feeds: Sequence[FeedRecord]
@@ -1330,6 +1347,8 @@ class KibbleCoordinator(DataUpdateCoordinator[KibbleData]):
         tolerance for a few failed cycles, see the module docstring -- picks the new state
         back up once the reboot completes."""
         await self.client.set_mode(mode)
+        if mode == Stack.VENDOR and self.alerts is not None:
+            self.alerts.forget_librefeed()  # the user chose it: not a fallback to warn about
 
     async def async_set_led(
         self,

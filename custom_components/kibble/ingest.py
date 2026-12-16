@@ -585,6 +585,11 @@ class Ingestor:
     ) -> None:
         assert self.coordinator is not None  # wired by `__init__.py` before any ingest can run
         self.coordinator.bowl_fill_settle_pending()
+        # Only LibreFeed numbers its tracks (ids start at 1) and keeps their pictures: a row with no
+        # `event_id` comes from the vendor stack's own `/events` (`DetectionEvent.from_json` reads
+        # the missing id as 0). Ingesting it made a pictureless "Who is this cat?" row, under the
+        # same `<entry>-e0-<ts>` shape, for every visit during the 2026-12-15 fallback.
+        events = [event for event in events if event.event_id > 0]
         for event in events:
             try:
                 await self._ingest_event(event)

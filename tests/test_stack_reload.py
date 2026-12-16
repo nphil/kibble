@@ -189,3 +189,20 @@ async def test_a_successful_poll_confirming_a_new_stack_reloads_exactly_once(
     # cycle now (docs/36-ai-pipeline.md) -- assert the reload is among its calls, not that it
     # is the only one.
     assert call("reload-coro") in coord.hass.async_create_task.call_args_list
+
+
+# --- the vendor stack's `/events` is not ingested (ingest.py drops id-less rows as well) ----------
+
+
+@pytest.mark.parametrize(("stack", "ingested"), [(Stack.VENDOR, False), (Stack.LIBREFEED, True), (None, True)])
+def test_the_coordinator_hands_the_vendor_stacks_events_to_no_one(stack, ingested) -> None:
+    coord = object.__new__(KibbleCoordinator)
+    coord.hass = SimpleNamespace(async_create_task=Mock())
+    coord._ingest_task = None
+    coord._async_run_ingest = Mock(return_value="ingest-coro")
+    event = SimpleNamespace(event_id=1)
+    data = SimpleNamespace(detected_stack=stack, events=(event,), feeds=("feed",))
+
+    coord._schedule_ingest(data)
+
+    coord._async_run_ingest.assert_called_once_with((event,) if ingested else (), ("feed",))

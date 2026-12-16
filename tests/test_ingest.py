@@ -165,6 +165,12 @@ class _RealAsyncStore:
     async def async_upsert_event(self, **kwargs) -> None:
         self._sync.upsert_event(**kwargs)
 
+    async def async_feed_asset_fields(self, uid: str):
+        return self._sync.feed_asset_fields(uid)
+
+    async def async_upsert_feed(self, **kwargs) -> None:
+        self._sync.upsert_feed(**kwargs)
+
     async def async_invalidate_scene_asset(self, uid: str, old_asset_id: str | None) -> None:
         self._sync.invalidate_scene_asset(uid, old_asset_id)
 
@@ -1456,3 +1462,59 @@ async def test_a_photo_whose_frame_could_not_be_fetched_gets_it_on_a_later_poll(
 
     assert _own_frames(sync) == {f"{uid}-s1": f"{date}/e1-scene-1.jpg"}
     assert resolve_asset_path(sync.root, f"{date}/e1-scene-1.jpg").exists()
+
+
+# --- rows the vendor stack's `/events` produces (no event id) never become timeline rows ----------
+
+
+def _id_less_event(kind: str, ts: int) -> DetectionEvent:
+    """What the vendor stack's `/events` row becomes: `DetectionEvent.from_json` reads its missing
+    `event_id` as 0, and it carries no samples, scene or photos."""
+    return DetectionEvent(
+        event_id=0, seq=0, ts=ts, end=ts + 20, open=False, kind=kind, eat_start=None,
+        scene=None, samples=(), image=None, image_before=None, image_after=None,
+    )
+
+
+async def test_an_event_without_an_id_is_not_ingested_but_the_feeds_and_real_events_in_the_same_poll_are(
+    tmp_path: Path,
+) -> None:
+    sync = _SyncStore(tmp_path, "entry1")
+    ingestor, _ = _spied_ingestor(sync)
+    ingestor.coordinator = SimpleNamespace(
+        auto_learn_enabled=True,
+        bowl_fill_settle_pending=lambda: None,
+        retention_cutoff=lambda: 0,
+        async_apply_bowl_fill_feed=lambda feed: None,
+        hopper_food=lambda _n: None,
+        single_hopper=False,
+    )
+    real = _eat_event_with_one_photo()
+    feed = FeedRecord(ts=1790000100, id="scheduled-1", amount1=2, amount2=4, manual=False, before=None, after=None)
+    junk = [_id_less_event(kind, 1797373520 + i) for i, kind in enumerate(("visit", "eat", "face", "track"))]
+
+    await ingestor.async_ingest([*junk, real], [feed])
+
+    rows = {r["uid"] for r in sync.conn.execute("SELECT uid FROM events")}
+    assert rows == {event_uid("entry1", real)}
+    assert sync.feed_asset_fields(feed_uid("entry1", feed)) is not None
+
+
+async def test_an_id_less_open_row_does_not_keep_a_store_row_open(tmp_path: Path) -> None:
+    """The whole list is what the feeder currently reports as open, so a row that is dropped for
+    having no id must not be counted as live: a real open visit the feeder no longer lists is
+    still closed."""
+    sync = _SyncStore(tmp_path, "entry1")
+    ingestor, _ = _spied_ingestor(sync)
+    sync.upsert_event(
+        uid="entry1-e5-1790000000", device_event_id=5, kind="visit", start=1790000000, end=None,
+        open_=True, eat_start=None, scene=None, before=None, after=None,
+    )
+    junk = DetectionEvent(
+        event_id=0, seq=0, ts=1790000000, end=None, open=True, kind="visit", eat_start=None,
+        scene=None, samples=(), image=None, image_before=None, image_after=None,
+    )
+
+    await ingestor.async_ingest([junk], [])
+
+    assert sync.conn.execute("SELECT open FROM events WHERE uid='entry1-e5-1790000000'").fetchone()["open"] == 0

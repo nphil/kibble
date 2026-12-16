@@ -294,10 +294,20 @@ class ScheduleEntry:
     #: The upcoming fire times (unix seconds) a pending skip swallows, soonest first. `next_fire_utc`
     #: is already the first feed *after* them.
     skipping_utc: tuple[int, ...] = ()
+    #: What the feeder's scheduler last did with this entry (LibreFeed only; `None` on the
+    #: vendor stack or when it has never fired): the local calendar date of that occurrence
+    #: (`YYYY-MM-DD`), how it ended (`dispensed`, `missed`, `failed`, `skipped`,
+    #: `skipped_surplus`) and when the feeder recorded it (unix seconds).
+    last_fired_date: str | None = None
+    last_fired_outcome: str | None = None
+    last_fired_at_utc: int | None = None
 
     @classmethod
     def from_json(cls, data: dict[str, Any]) -> ScheduleEntry:
         next_fire = data.get("next_fire_utc")
+        fired_date = data.get("last_fired_date")
+        fired_outcome = data.get("last_fired_outcome")
+        fired_at = data.get("last_fired_at_utc")
         return cls(
             id=str(data.get("id", "")),
             time=str(data.get("time", "")),
@@ -307,6 +317,9 @@ class ScheduleEntry:
             next_fire_utc=int(next_fire) if next_fire is not None else None,
             skip_left=int(data.get("skip_left") or 0),
             skipping_utc=tuple(int(t) for t in data.get("skipping_utc") or ()),
+            last_fired_date=str(fired_date) if fired_date else None,
+            last_fired_outcome=str(fired_outcome) if fired_outcome else None,
+            last_fired_at_utc=int(fired_at) if fired_at is not None else None,
         )
 
 
