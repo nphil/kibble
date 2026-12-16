@@ -99,7 +99,7 @@ from .const import (
 from .coordinator import KibbleConfigEntry, KibbleCoordinator
 from .coral_client import CoralHubClient
 from .coral_identity import CoralRecognizer
-from .dino_identity import DINO_MODEL_ID, DinoRecognizer
+from .dino_identity import DinoRecognizer
 from .eating_clips import ClipLinker, LocalClipRecorder
 from .errors import (
     raise_agent_action_failed,
@@ -602,14 +602,28 @@ async def async_setup_entry(hass: HomeAssistant, entry: KibbleConfigEntry) -> bo
 async def _async_sync_household_cats(
     entry: KibbleConfigEntry, store: KibbleStore, peers: list[KibbleCoordinator]
 ) -> None:
-    """Syncs enrolled cats (names and coat descriptions) both ways with the sibling Kibble
-    entries that were already up when this one opened its store, so Feeder and Founty share one
-    household cat roster whichever comes up first, and wakes the learning jobs so both
-    reclassify with the pooled gallery. A peer that fails (it is being unloaded, say) is skipped."""
+    """Joins this entry to the household of sibling Kibble entries (`peers`, those whose store
+    was open when this one opened):
+
+    - the cat roster -- names and coat descriptions -- is merged both ways, one store job per
+      side, so Feeder and Founty share one roster whichever comes up first;
+    - a peer whose recognition models were built without this entry's training gallery (it was
+      up before this store opened: `KibbleStore.models_lack`) is told to relearn, through its
+      persisted training generation. Nothing else is: this entry builds its own models after
+      this, from the pooled gallery, and a peer that has not built yet will include it. So an
+      ordinary restart, where every store opens before any model is built, relearns nothing.
+
+    A peer whose store has closed since (it was unloaded) is skipped; any other failure is
+    logged as a warning with its traceback and the next peer is still synced."""
+    if not peers:
+        return
+    own_training: bool | None = None
     for peer in peers:
+        if not peer.store.is_open:
+            continue
         try:
-            gained_self = await store.async_sync_cats_from(peer.store)
-            gained_peer = await peer.store.async_sync_cats_from(store)
+            gained_self = await store.async_merge_cat_roster(await peer.store.async_cat_roster())
+            gained_peer = await peer.store.async_merge_cat_roster(await store.async_cat_roster())
             if gained_peer > 0:
                 await peer.async_refresh_identity_snapshot()
             if gained_self > 0 or gained_peer > 0:
@@ -617,16 +631,16 @@ async def _async_sync_household_cats(
                     "Kibble synced household cats between %s and %s (+%d / +%d)",
                     entry.title, peer.entry.title, gained_self, gained_peer,
                 )
-            # Trigger a non-propagating relearn on peers if this store brought training data,
-            # and on self if the peer already has training data (e.g. Feeder -> new Founty).
-            own_have, _ = await store._async_own_training_embedding_counts(DINO_MODEL_ID)
-            peer_have, _ = await peer.store._async_own_training_embedding_counts(DINO_MODEL_ID)
-            if own_have > 0 and peer.learning is not None:
+            if peer.learning is None or not peer.store.models_lack(store.entry_id):
+                continue
+            if own_training is None:
+                own_training = await store.async_has_training()
+            if own_training:
                 await peer.store.async_touch_training_generation(notify_peers=False)
-            if peer_have > 0:
-                await store.async_touch_training_generation(notify_peers=False)
-        except Exception:  # noqa: BLE001
-            _LOGGER.debug("Kibble peer cat/gallery sync skipped for %s", peer.entry.title, exc_info=True)
+        except Exception:  # noqa: BLE001 -- one peer must not stop the entry's start-up
+            _LOGGER.warning(
+                "Kibble could not sync the household's cats with %s", peer.entry.title, exc_info=True
+            )
 
 
 async def _async_finish_setup(

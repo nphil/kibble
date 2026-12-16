@@ -224,7 +224,9 @@ rules:
   strict-typing:
     status: todo
     comment: |
-      The pattern is followed (typed KibbleConfigEntry used throughout, per the rule's own
-      warning about runtime-data integrations) but mypy --strict was not run against this repo
-      this session, so the claim is unverified. The .strict-typing core-repo registration itself
-      does not apply to a non-core integration.
+      Measured 2026-12-16 (0.30.14, mypy --strict --ignore-missing-imports
+      --follow-imports=silent custom_components/kibble): 444 errors in 29 of 47 files. The
+      largest single pattern is in store.py: KibbleStore._sync is `_SyncStore | None` and `_run`
+      returns Any, so every async wrapper reports union-attr and no-any-return; a typed `_run`
+      (ParamSpec/TypeVar) plus a non-optional accessor would clear most of those. The
+      .strict-typing core-repo registration itself does not apply to a non-core integration.

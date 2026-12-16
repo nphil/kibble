@@ -201,11 +201,20 @@ the whole restart up. Now:
   | `first_data` | 16.37 | 16.27 | background: this is when the entities appear |
   | `startup_done` | 18.38 | 17.82 | background |
 
-  Still open, background only: the cat sync took 2.5 s (one entry) and 7.3 s (both entries at
-  once). It asks each store for `training_embedding_counts`, which walks the whole training
-  gallery row by row, only to test "more than zero"; an early-exit check would do
-  [INFERENCE: not profiled, read from the code]. It no longer holds Home Assistant's start, but
-  it delays this integration's own entities by that much after a restart.
+  The cat sync then took 2.5 s (one entry) and 7.3 s (both entries at once), all background. It
+  asked each store for `training_embedding_counts`, which walks the whole training gallery row
+  by row, only to test "more than zero", and on that answer bumped BOTH stores' training
+  generations at every restart, so each device then ran a full learning pass (about 45 s, mostly
+  the DINOv3 build) for a gallery that had not changed [INFERENCE: read from the code; the
+  learning sensor is not recorded, so the passes were not observed].
+- **The household sync does only what changed (0.30.14).** The roster is merged with one store
+  job per side, and a sibling relearns only when its models were really built without this
+  entry (`KibbleStore.models_lack`) and this entry has training rows (`has_training`, one
+  `LIMIT 1` query). An ordinary restart relearns nothing. Rules in
+  [36-ai-pipeline.md](36-ai-pipeline.md), "Learning", "Household"; tests in
+  `tests/test_household_sync.py`. Not yet measured at a real restart: after the next one,
+  `peers_synced` minus `platforms_forwarded` should be well under a second, and neither device's
+  `kibble/learning` `last.finished` should move to the restart time.
 
 Tests: `tests_ha/test_setup.py` (setup within budget with a never-answering feeder or CoralHub,
 setup not waiting for the start-up sweeps, no wait for the feeder while Home Assistant is
