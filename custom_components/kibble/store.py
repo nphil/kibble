@@ -48,7 +48,17 @@ if TYPE_CHECKING:
 
 _LOGGER = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 17
+SCHEMA_VERSION = 18
+
+#: The id prefix the backup stack's own scheduler (`kibbled`) gives the feeds it runs. The feeder
+#: controller logs each of those dispenses itself too, stamped by its own clock -- which the
+#: vendor stack keeps `VENDOR_CLOCK_LAG_S` behind the true time -- and the device goes on listing
+#: that copy in `/feeds`, under LibreFeed as well, for as long as the controller remembers the
+#: dispense. So a picture-less feed with this prefix is the same dispense as the feed on record
+#: `VENDOR_CLOCK_LAG_S` later: see `_SyncStore.has_vendor_clock_twin`.
+VENDOR_SCHEDULER_FEED_PREFIX = "kibble-sched-"
+VENDOR_CLOCK_LAG_S = 43200
+_VENDOR_CLOCK_TWIN_SLACK_S = 120
 
 MEDIA_CAP_BYTES = 2 * 1024 * 1024 * 1024  # 2 GiB guard, docs/36-ai-pipeline.md
 MEDIA_CAP_TARGET_RATIO = 0.9  # purge down to 90% of the cap, not to the line
@@ -801,8 +811,13 @@ class _SyncStore:
             self.conn.execute("DELETE FROM meta WHERE key LIKE 'bowl_fill_per_portion:%'")
         if old_version < 17:
             # Schema version 17: while the feeder ran the vendor stack (a fallback from LibreFeed)
-            # its id-less `/events` rows and its 12-hours-early clock leaked into the timeline.
-            self._cleanup_vendor_stack_junk()
+            # its id-less `/events` rows leaked into the timeline.
+            self._remove_id_less_vendor_events()
+        if old_version < 18:
+            # Schema version 18: so did the feeder controller's 12-hours-early copy of a feed the
+            # backup stack ran. (17 looked for it too, but compared the amounts exactly, and the
+            # copy says "0 portions" where its twin says "unknown".)
+            self.remove_vendor_clock_copies()
         if row is None:
             self.conn.execute(
                 "INSERT INTO meta(key, value) VALUES ('schema_version', ?)", (str(SCHEMA_VERSION),)
@@ -813,23 +828,14 @@ class _SyncStore:
             )
         self.conn.commit()
 
-    #: How far behind the true time the feeder controller's clock is set while the vendor stack
-    #: runs, so a feed it logs lands this far before the same feed's real timestamp.
-    _VENDOR_CLOCK_LAG_S = 43200
-
-    def _cleanup_vendor_stack_junk(self) -> int:
-        """Remove what the vendor stack left behind during a fallback from LibreFeed (2026-12-15):
-
-        - visit/eat/track rows with no device event id (`device_event_id` 0 -- `ingest.py` no
-          longer ingests them), no cat, no picture, no photo, no clip, no review and no children:
-          they only ever showed as "Who is this cat?" with nothing to look at;
-        - feed rows the vendor stack logged by its own schedule id (`kibble-sched-*`) with no
-          photos, whose twin LibreFeed logged correctly (same amounts, `_VENDOR_CLOCK_LAG_S`
-          later, within two minutes) -- the 12-hours-early duplicate of a real feed.
-
-        Every condition is required, so a row with a cat, a picture, a review or a non-zero event
-        id is never touched. Returns how many rows were removed."""
-        junk_events = [
+    def _remove_id_less_vendor_events(self) -> int:
+        """Remove the visit/eat/track rows the vendor stack left behind during a fallback from
+        LibreFeed (2026-12-15): no device event id (`device_event_id` 0 -- `ingest.py` no longer
+        ingests them), no cat, no picture, no photo, no clip, no review and no children. They only
+        ever showed as "Who is this cat?" with nothing to look at. Every condition is required, so
+        a row with a cat, a picture, a review or a non-zero event id is never touched. Returns how
+        many rows were removed."""
+        junk = [
             r["uid"]
             for r in self.conn.execute(
                 """
@@ -842,35 +848,59 @@ class _SyncStore:
                 """
             ).fetchall()
         ]
-        for uid in junk_events:
+        for uid in junk:
             self._delete_event(uid)
             self.conn.execute("DELETE FROM learning_queue WHERE session_uid=?", (uid,))
             self.conn.execute("DELETE FROM recognizer_agreement WHERE event_uid=?", (uid,))
-        junk_feeds = [
+        if junk:
+            _LOGGER.info("Removed %d id-less vendor-stack event row(s)", len(junk))
+        return len(junk)
+
+    def has_vendor_clock_twin(self, ts: int, amount1: int | None, amount2: int | None) -> bool:
+        """Whether a picture-less `VENDOR_SCHEDULER_FEED_PREFIX` feed stamped `ts`, with these
+        amounts, is the feeder controller's copy of a feed already on record: any feed
+        `VENDOR_CLOCK_LAG_S` later (give or take two minutes) that is not such a copy itself and
+        whose amounts agree wherever both are known."""
+        real_ts = ts + VENDOR_CLOCK_LAG_S
+        return (
+            self.conn.execute(
+                """
+                SELECT 1 FROM feeds t
+                WHERE t.ts BETWEEN :earliest AND :latest AND t.device_feed_id NOT LIKE :copies
+                  AND (t.amount1 IS NULL OR :amount1 IS NULL OR t.amount1 = :amount1)
+                  AND (t.amount2 IS NULL OR :amount2 IS NULL OR t.amount2 = :amount2)
+                LIMIT 1
+                """,
+                {
+                    "earliest": real_ts - _VENDOR_CLOCK_TWIN_SLACK_S,
+                    "latest": real_ts + _VENDOR_CLOCK_TWIN_SLACK_S,
+                    "copies": VENDOR_SCHEDULER_FEED_PREFIX + "%",
+                    "amount1": amount1,
+                    "amount2": amount2,
+                },
+            ).fetchone()
+            is not None
+        )
+
+    def remove_vendor_clock_copies(self) -> int:
+        """Delete every stored picture-less `VENDOR_SCHEDULER_FEED_PREFIX` feed whose twin is on
+        record (`has_vendor_clock_twin`): the 12-hours-early copy of a real feed. A copy with no
+        twin stays -- it is then the only record of that dispense. Returns how many went."""
+        copies = [
             r["uid"]
             for r in self.conn.execute(
-                """
-                SELECT f.uid FROM feeds f
-                WHERE f.device_feed_id LIKE 'kibble-sched-%'
-                  AND f.before IS NULL AND f.after IS NULL
-                  AND EXISTS (
-                    SELECT 1 FROM feeds t
-                    WHERE t.uid != f.uid AND t.device_feed_id NOT LIKE 'kibble-sched-%'
-                      AND t.ts BETWEEN f.ts + ? - 120 AND f.ts + ? + 120
-                      AND t.amount1 IS f.amount1 AND t.amount2 IS f.amount2
-                  )
-                """,
-                (self._VENDOR_CLOCK_LAG_S, self._VENDOR_CLOCK_LAG_S),
+                "SELECT uid, ts, amount1, amount2 FROM feeds"
+                " WHERE device_feed_id LIKE ? AND before IS NULL AND after IS NULL",
+                (VENDOR_SCHEDULER_FEED_PREFIX + "%",),
             ).fetchall()
+            if self.has_vendor_clock_twin(r["ts"], r["amount1"], r["amount2"])
         ]
-        for uid in junk_feeds:
+        for uid in copies:
             self._delete_feed(uid)
-        if junk_events or junk_feeds:
-            _LOGGER.info(
-                "Removed %d id-less vendor-stack event row(s) and %d 12-hours-early feed row(s)",
-                len(junk_events), len(junk_feeds),
-            )
-        return len(junk_events) + len(junk_feeds)
+        if copies:
+            self.conn.commit()
+            _LOGGER.info("Removed %d feed row(s) the feeder controller logged 12 hours early", len(copies))
+        return len(copies)
 
     def _migrate_v10(self) -> None:
         """Replace reviewed v1 per-track lanes with the session's reviewed cat set."""
@@ -4476,6 +4506,12 @@ class KibbleStore:
 
     async def async_feed_asset_fields(self, uid: str) -> dict[str, str | None] | None:
         return await self._run(self._sync.feed_asset_fields, uid)
+
+    async def async_has_vendor_clock_twin(self, ts: int, amount1: int | None, amount2: int | None) -> bool:
+        return await self._run(self._sync.has_vendor_clock_twin, ts, amount1, amount2)
+
+    async def async_remove_vendor_clock_copies(self) -> int:
+        return await self._run(self._sync.remove_vendor_clock_copies)
 
     async def async_get_bowl_fill_learning(self, bucket: str) -> tuple[float, int] | None:
         return await self._run(self._sync.get_bowl_fill_learning, bucket)

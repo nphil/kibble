@@ -67,6 +67,9 @@ async def async_get_config_entry_diagnostics(
                 "last_error": coordinator.last_error,
                 "control_path": coordinator.control_path,
                 "loaded_platforms": [platform.value for platform in coordinator.loaded_platforms],
+                # Seconds after start-up began at which each step finished -- what Home
+                # Assistant's own start waited for is everything up to `setup_returned`.
+                "setup_seconds": dict(coordinator.setup_seconds),
             },
             "push": {
                 "connected": coordinator.push_connected,

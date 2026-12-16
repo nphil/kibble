@@ -2485,11 +2485,13 @@ def test_the_schema_17_migration_removes_the_id_less_vendor_rows_and_the_early_d
     store.conn.execute("UPDATE events SET parent_uid=? WHERE uid=?", (parent, child))
     store.conn.execute("INSERT INTO learning_queue(session_uid) VALUES (?)", (next(iter(junk)),))
 
-    dup = _feed(store, "kibble-sched-daily-1725-2026-12-", 1797330310, 1, None)
+    dup = _feed(store, "kibble-sched-daily-1725-2026-12-", 1797330310, 1, 0)  # as the device reports it
     twin = _feed(store, "scheduled-1797373514-0", 1797373521, 1, None, scheduled=True,
                  before="2026-12-16/b.h264", after="2026-12-16/a.h264")
     other = _feed(store, "sched-1789879556-2026-12-16", 1797402727, 2, 4, scheduled=True)
     vendor_real = _feed(store, "kibble-sched-daily-1830-2026-12-", 1797300000, 1, None)  # no twin: really happened
+    # 12 hours before a feed of a different size: not that feed's copy.
+    other_size = _feed(store, "kibble-sched-daily-0700-2026-12-", 1797402727 - 43200, 1, 0)
     manual_same = _feed(store, "manual-1", 1797330310 + 43200, 3, None)  # a different amount from `dup`
     store.conn.commit()
 
@@ -2498,9 +2500,25 @@ def test_the_schema_17_migration_removes_the_id_less_vendor_rows_and_the_early_d
     survivors = _uids(store, "events")
     assert survivors == real | {with_scene, with_cat, reviewed, with_sample, parent, child}
     assert not (junk & survivors)
-    assert _uids(store, "feeds") == {twin, other, vendor_real, manual_same}
+    assert _uids(store, "feeds") == {twin, other, vendor_real, other_size, manual_same}
     assert dup not in _uids(store, "feeds")
     assert store.conn.execute("SELECT COUNT(*) AS n FROM learning_queue").fetchone()["n"] == 0
+    assert store.conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()["value"] == str(SCHEMA_VERSION)
+
+
+def test_the_schema_18_migration_removes_the_early_copy_schema_17_left_behind(tmp_path: Path) -> None:
+    """17 compared the amounts exactly, so the copy ("1 + 0") outlived its twin ("amounts unknown")."""
+    store = _SyncStore(tmp_path, "entry1")
+    dup = _feed(store, "kibble-sched-daily-1725-2026-12-", 1797330310, 1, 0)
+    twin = _feed(store, "scheduled-1797373514-0", 1797373521, None, None, scheduled=True)
+    store.conn.execute("UPDATE meta SET value='17' WHERE key='schema_version'")
+    store.conn.commit()
+    store.conn.close()
+
+    store = _SyncStore(tmp_path, "entry1")
+
+    assert _uids(store, "feeds") == {twin}
+    assert dup not in _uids(store, "feeds")
     assert store.conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()["value"] == str(SCHEMA_VERSION)
 
 
@@ -2511,5 +2529,5 @@ def test_the_cleanup_runs_once_so_a_later_id_less_row_is_left_to_the_ingest_gate
     later = _junk_event(store, 1797400000)
     store.conn.close()
 
-    store = _SyncStore(tmp_path, "entry1")  # an ordinary later open: schema already 17
+    store = _SyncStore(tmp_path, "entry1")  # an ordinary later open: schema already current
     assert later in _uids(store, "events")

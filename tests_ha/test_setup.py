@@ -1224,6 +1224,42 @@ def coralhub_never_answers(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, s
     return asked
 
 
+async def test_setup_waits_for_the_feeders_first_data_but_not_for_the_start_up_sweeps(
+    hass: HomeAssistant,
+    enable_custom_integrations: None,
+    fake_agent: FakeFeeder,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Setup used to wait for the whole start-up task, sweeps included, for as long as its budget
+    allowed: a slow relink of unlinked clips held Home Assistant's start although the feeder had
+    long answered. It now returns as soon as the feeder's entities exist, and diagnostics says
+    when each step finished."""
+    release = asyncio.Event()
+
+    async def slow_sweep(self: Any) -> None:
+        await release.wait()
+
+    monkeypatch.setattr(kibble_mod.ClipLinker, "async_relink_recent", slow_sweep)
+    entry = _make_entry()
+    entry.add_to_hass(hass)
+
+    async with asyncio.timeout(SETUP_BUDGET_SECONDS / 2):  # a regression waits out the budget
+        assert await hass.config_entries.async_setup(entry.entry_id)
+
+    assert entry.state is ConfigEntryState.LOADED
+    coordinator = entry.runtime_data
+    assert er.async_get(hass).async_get_entity_id("button", DOMAIN, f"{SERIAL}_feed") is not None
+    assert not coordinator.startup_task.done()  # the sweep is still going, in the background
+    seconds = coordinator.setup_seconds
+    assert seconds["store_open"] <= seconds["platforms_forwarded"] <= seconds["first_data"] <= seconds["setup_returned"]
+    assert "startup_done" not in seconds
+
+    release.set()
+    await coordinator.startup_task
+    assert coordinator.setup_seconds["startup_done"] >= seconds["setup_returned"]
+    await hass.async_block_till_done()  # the first poll's ingest pass, which uses the store
+
+
 async def test_a_coralhub_that_never_answers_delays_neither_setup_nor_the_feeders_entities(
     hass: HomeAssistant,
     enable_custom_integrations: None,

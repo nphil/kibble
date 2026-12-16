@@ -463,6 +463,12 @@ class KibbleCoordinator(DataUpdateCoordinator[KibbleData]):
         self.startup_task: asyncio.Task[None] | None = None
         self.coral_task: asyncio.Task[None] | None = None
         self._first_data_callbacks: list[Callable[[], None]] = []
+        # How long after start-up began each of its steps finished (`mark_setup`), in seconds:
+        # what `async_setup_entry` itself waited for (`store_open`, `peers_synced`,
+        # `platforms_forwarded`, `setup_returned`) and what landed in the background
+        # (`model_built`, `first_data`, `startup_done`). Shown in diagnostics.
+        self._setup_started = time.monotonic()
+        self.setup_seconds: dict[str, float] = {}
         # See the module docstring's availability policy.
         self.consecutive_failures = 0
         self.last_error: str | None = None
@@ -563,6 +569,10 @@ class KibbleCoordinator(DataUpdateCoordinator[KibbleData]):
                     "Creating a platform's Kibble entities failed; the other platforms still got theirs"
                 )
 
+    def mark_setup(self, step: str) -> None:
+        """Notes that start-up step `step` has just finished -- see `setup_seconds`."""
+        self.setup_seconds[step] = round(time.monotonic() - self._setup_started, 3)
+
     async def async_cancel_startup(self) -> None:
         """Stops the learning job, the identity-snapshot task, the background first-poll task,
         then the CoralHub task it starts, and forgets any entity creation still waiting for data.
@@ -574,8 +584,6 @@ class KibbleCoordinator(DataUpdateCoordinator[KibbleData]):
         first, so it can no longer start a CoralHub task after we have looked for one."""
         if self.learning is not None:
             await self.learning.async_stop()
-        if self.alerts is not None:
-            await self.alerts.async_stop()
         refresh, self._snapshot_task = self._snapshot_task, None
         self._snapshot_dirty = False
         if refresh is not None and not refresh.done():
@@ -586,6 +594,10 @@ class KibbleCoordinator(DataUpdateCoordinator[KibbleData]):
         if task is not None and not task.done():
             task.cancel()
             await asyncio.wait({task})
+        # After the start-up task, which is what starts the alerts: stopped before it, they could
+        # still be started by it afterwards and outlive the entry.
+        if self.alerts is not None:
+            await self.alerts.async_stop()
         coral, self.coral_task = self.coral_task, None
         if coral is not None and not coral.done():
             coral.cancel()

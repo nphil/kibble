@@ -39,7 +39,7 @@ from .const import (
     DEFAULT_RTSP_PATH,
     DEFAULT_RTSP_PORT,
 )
-from .store import KibbleStore, _utc_date
+from .store import VENDOR_SCHEDULER_FEED_PREFIX, KibbleStore, _utc_date
 
 if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
@@ -845,6 +845,16 @@ class Ingestor:
         assert self.coordinator is not None  # wired by `__init__.py` before any ingest can run
 
         existing_raw = await self._store.async_feed_asset_fields(uid)
+        vendor_copy = feed.id.startswith(VENDOR_SCHEDULER_FEED_PREFIX) and not feed.before and not feed.after
+        if (
+            existing_raw is None
+            and vendor_copy
+            and await self._store.async_has_vendor_clock_twin(feed.ts, feed.amount1, feed.amount2)
+        ):
+            # The feeder controller's own copy of a feed the backup stack ran, stamped 12 hours
+            # early by the clock that stack keeps (`store.VENDOR_SCHEDULER_FEED_PREFIX`): the
+            # real feed is already on record.
+            return
         if existing_raw is None:
             self.coordinator.async_apply_bowl_fill_feed(feed)
         existing = existing_raw or {}
@@ -879,6 +889,9 @@ class Ingestor:
             food2=self.coordinator.hopper_food(2),
             single=self.coordinator.single_hopper,
         )
+        if existing_raw is None and not vendor_copy:
+            # This new feed may be the twin a copy stored before it was waiting for.
+            await self._store.async_remove_vendor_clock_copies()
 
     async def _archive_feed_asset(self, name: str | None, date: str) -> str | None:
         """A feed's before/after photo. LibreFeed spools it like any other evidence, so it is

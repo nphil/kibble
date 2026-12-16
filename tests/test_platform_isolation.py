@@ -3,10 +3,12 @@ defect #2: a single bad import (`UnitOfSignalStrength`, removed in 2026.9) took 
 config entry, all 51 entities. `_async_forward_platforms_isolated` forwards each platform on its
 own `async_forward_entry_setups` call so one platform's exception cannot fail the others -- see
 its docstring in `__init__.py` for exactly why HA's own batched call does not already do this.
+The calls run side by side, so setup does not wait for each platform in turn.
 """
 
 from __future__ import annotations
 
+import asyncio
 import importlib.util
 import pathlib
 from types import SimpleNamespace
@@ -77,3 +79,24 @@ async def test_a_later_platform_still_loads_after_an_earlier_one_fails() -> None
     loaded = await _async_forward_platforms_isolated(hass, entry=object(), platforms=platforms)
 
     assert loaded == [Platform.BUTTON, Platform.CAMERA]
+
+
+async def test_the_platforms_are_forwarded_side_by_side_not_one_after_another() -> None:
+    """Each call here only finishes once every platform's call has started: forwarded in turn,
+    the first would wait for ever (and Home Assistant's start-up for each platform in turn)."""
+    platforms = [Platform.SENSOR, Platform.BUTTON, Platform.CAMERA]
+    started: list[Platform] = []
+    all_started = asyncio.Event()
+
+    async def forward(entry, forwarded):
+        started.append(forwarded[0])
+        if len(started) == len(platforms):
+            all_started.set()
+        await all_started.wait()
+
+    hass = SimpleNamespace(config_entries=SimpleNamespace(async_forward_entry_setups=forward))
+
+    async with asyncio.timeout(5):
+        loaded = await _async_forward_platforms_isolated(hass, entry=object(), platforms=platforms)
+
+    assert loaded == platforms

@@ -138,8 +138,25 @@ the whole restart up. Now:
 - Push's connect/upgrade handshake is also bounded to 10 s now (`CONNECT_TIMEOUT_SECONDS`): a
   feeder that accepts the connection and never answers used to hold the push task for as long
   as the shared HTTP session allowed.
+- **What setup waits for, measured (0.30.12).** At a real restart on 2026-12-16 Home Assistant's own
+  "integration startup time" put Kibble first of 215 integrations at 13.6 s, well over the 5 s
+  budget: the budget only bounds the wait for the feeder, not the local steps before it, and those
+  ran one after another while Home Assistant's start-up was at its busiest. Since 0.30.12:
+  - the platforms are forwarded side by side (still one isolated call each), not in turn;
+  - setup waits for the feeder's first data and its entities, and no longer for the two start-up
+    sweeps after them (`_async_finish_setup` resolves a `first_data` future at that point);
+  - the alerts (`alert_manager.py`) are started by the start-up task, before the model build, so
+    reading their saved state is not on the setup path and they still run when the feeder never
+    answers;
+  - `KibbleCoordinator.setup_seconds` records, in seconds from the start of setup, when each step
+    finished: `store_open`, `peers_synced`, `platforms_forwarded`, `setup_returned` (what Home
+    Assistant's start waited for) and `model_built`, `first_data`, `startup_done` (background).
+    It is in the entry's diagnostics under `coordinator.setup_seconds`, so every later restart can
+    be checked without a debugger. The peer cat sync is still awaited in setup; its cost is the
+    gap between `store_open` and `peers_synced`.
 
 Tests: `tests_ha/test_setup.py` (setup within budget with a never-answering feeder or CoralHub,
+setup not waiting for the start-up sweeps,
 entities when the poll lands later, nothing written to the feeder meanwhile, background retry of
 refused polls, unload while the poll or CoralHub is pending, the model built before the first
 poll and a slow or failing build, the repair raised / kept / cleared against the real issue
