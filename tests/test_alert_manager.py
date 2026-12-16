@@ -132,7 +132,7 @@ async def test_a_missed_meal_raises_one_issue_one_notification_and_turns_the_sen
     sensor = world.sensor()
     assert sensor.is_on
     assert sensor.extra_state_attributes["alerts"] == [ALERT_MEAL_MISSED]
-    assert sensor.extra_state_attributes["message"] == "The 12:00 AM meal (2 + 4 portions) was not dispensed."
+    assert sensor.extra_state_attributes["message"] == "No record that the 12:00 AM meal (2 + 4 portions) was dispensed."
     assert sensor.extra_state_attributes["meal"] == {
         "time": "00:00", "label": "12:00 AM", "amount_l": 2, "amount_r": 4, "portions": 6,
         "dispensed": None, "due_utc": "2026-12-16T00:00:00+00:00",
@@ -144,7 +144,7 @@ async def test_a_missed_meal_raises_one_issue_one_notification_and_turns_the_sen
     assert list(world.issues) == ["meal_missed_entry1"]
     assert world.issues["meal_missed_entry1"]["translation_placeholders"]["meal"] == "12:00 AM"
     assert world.issues["meal_missed_entry1"]["is_fixable"] is False
-    assert list(world.notifications.values()) == ["Cat Feeder: The 12:00 AM meal (2 + 4 portions) was not dispensed."]
+    assert list(world.notifications.values()) == ["Cat Feeder: No record that the 12:00 AM meal (2 + 4 portions) was dispensed."]
     world.coordinator.async_update_listeners.assert_called()
 
     await world.at(1200)  # still the same episode: nothing is raised or announced twice

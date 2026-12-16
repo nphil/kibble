@@ -51,7 +51,7 @@ NOTIFIED_KEEP = 24
 
 _MESSAGES = {
     ALERT_FALLBACK_MODE: "{device} is running its backup software. Scheduled meals may not match your schedule.",
-    ALERT_MEAL_MISSED: "The {meal} meal ({portions}) was not dispensed.",
+    ALERT_MEAL_MISSED: "No record that the {meal} meal ({portions}) was dispensed.",
     ALERT_MEAL_SHORT: "The {meal} meal came out short: {given} of {total} portions.",
 }
 

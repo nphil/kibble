@@ -275,7 +275,7 @@ def test_the_alert_sentences_read_plainly() -> None:
         "Cat Feeder is running its backup software. Scheduled meals may not match your schedule."
     )
     [missed] = run([meal()], [], DUE + 3600)
-    assert alert_message(ALERT_MEAL_MISSED, problem=missed) == "The 12:00 AM meal (2 + 4 portions) was not dispensed."
+    assert alert_message(ALERT_MEAL_MISSED, problem=missed) == "No record that the 12:00 AM meal (2 + 4 portions) was dispensed."
     [short] = run([dispensed(meal(), DUE)], [MealFeed(DUE + 7, 3, False)], DUE + 300)
     assert alert_message(ALERT_MEAL_SHORT, problem=short) == "The 12:00 AM meal came out short: 3 of 6 portions."
     assert clock_label("13:05") == "1:05 PM"

@@ -19,7 +19,7 @@ Alert codes in `alerts`:
   Stack select) forgets that LibreFeed was ever seen, and LibreFeed sightings in the 5 minutes after it
   (the device reboots after acknowledging) do not count, so it is not a fallback. An unreachable device
   neither starts nor ends a fallback.
-- `meal_missed` (feeder): "The 12:00 AM meal (2 + 4 portions) was not dispensed."
+- `meal_missed` (feeder): "No record that the 12:00 AM meal (2 + 4 portions) was dispensed." (worded this way because an offline feeder may have fed without Home Assistant seeing it)
 - `meal_short` (feeder): "The 12:00 AM meal came out short: 3 of 6 portions."
 
 Each alert also creates a Repairs issue (`fallback_mode_<entry>`, `meal_missed_<entry>`, `meal_short_<entry>`;
