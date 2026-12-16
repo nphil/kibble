@@ -3673,6 +3673,42 @@ class _SyncStore:
         )
         self.conn.commit()
 
+    def cat_roster(self) -> list[tuple[str, str | None]]:
+        """Every enrolled cat as `(name, coat description)`, in enrolment order."""
+        return [
+            (r["name"], r["description"])
+            for r in self.conn.execute("SELECT name, description FROM cats ORDER BY color").fetchall()
+        ]
+
+    def merge_cat_roster(self, roster: Sequence[tuple[str, str | None]]) -> int:
+        """Adds every cat of `roster` this store does not have, and copies a coat description
+        onto a cat that has none -- a peer's roster, in one transaction. Returns how many cats
+        were added."""
+        own = dict(self.cat_roster())
+        color = len(own)
+        added = 0
+        for raw_name, raw_desc in roster:
+            name = raw_name.strip()
+            if not name:
+                continue
+            if name not in own:
+                self.conn.execute(
+                    "INSERT INTO cats(name, color, created) VALUES (?, ?, ?)", (name, color, _now())
+                )
+                own[name] = None
+                color += 1
+                added += 1
+            desc = (raw_desc or "").strip()
+            if desc and not (own[name] or "").strip():
+                self.conn.execute("UPDATE cats SET description=? WHERE name=?", (desc, name))
+                own[name] = desc
+        self.conn.commit()
+        return added
+
+    def has_training(self) -> bool:
+        """Whether the training gallery holds any row at all."""
+        return self.conn.execute("SELECT 1 FROM training LIMIT 1").fetchone() is not None
+
     def delete_cat(self, name: str) -> None:
         row = self.conn.execute("SELECT avatar_asset FROM cats WHERE name=?", (name,)).fetchone()
         if row is not None and row["avatar_asset"]:
@@ -4385,6 +4421,15 @@ class KibbleStore:
         self._learning_listener: Callable[[int, int], None] | None = None
         self._peer_stores_fn: Callable[[], list[KibbleStore]] | None = None
         self._suppress_peer_notify = False
+        # Per pooled gallery read ("histogram", "coral", "dino"): the entry ids of the peer stores
+        # the latest read included. A model built from that read lacks every other entry's
+        # gallery -- `models_lack`.
+        self._pool_views: dict[str, frozenset[str]] = {}
+
+    @property
+    def entry_id(self) -> str:
+        """The config entry this store belongs to."""
+        return self._entry_id
 
     @property
     def is_open(self) -> bool:
@@ -4439,8 +4484,11 @@ class KibbleStore:
         self._sync = await self._run(_init)
 
     async def async_close(self) -> None:
-        if self._sync is not None:
-            await self._run(self._sync.close)
+        """Closes the database. From then on `is_open` is false, so sibling entries stop pooling
+        from it or syncing with it."""
+        sync, self._sync = self._sync, None
+        if sync is not None:
+            await self._hass.loop.run_in_executor(self._executor, sync.close)
         self._executor.shutdown(wait=False)
 
     # media/asset ingest --------------------------------------------------------------------
@@ -4540,8 +4588,9 @@ class KibbleStore:
         return await self._run(self._sync.all_training_features)
 
     async def async_all_training_features(self) -> list[tuple[str, identity.Features]]:
+        peers = self._pool_peers("histogram")
         rows = list(await self._async_own_all_training_features())
-        for peer in self._peer_stores():
+        for peer in peers:
             rows.extend(await peer._async_own_all_training_features())
         return rows
 
@@ -4578,8 +4627,9 @@ class KibbleStore:
     async def async_all_training_coral_features(
         self, body_model: str, face_model: str | None
     ) -> list[tuple[str, coral_identity.CoralFeatures]]:
+        peers = self._pool_peers("coral")
         rows = list(await self._async_own_all_training_coral_features(body_model, face_model))
-        for peer in self._peer_stores():
+        for peer in peers:
             rows.extend(await peer._async_own_all_training_coral_features(body_model, face_model))
         return rows
 
@@ -4608,8 +4658,9 @@ class KibbleStore:
         return await self._run(self._sync.all_training_dino_embeddings, model_id)
 
     async def async_all_training_dino_embeddings(self, model_id: str) -> list[dino_identity.TrainingEmbedding]:
+        peers = self._pool_peers("dino")
         rows = list(await self._async_own_all_training_dino_embeddings(model_id))
-        for peer in self._peer_stores():
+        for peer in peers:
             rows.extend(await peer._async_own_all_training_dino_embeddings(model_id))
         return rows
 
@@ -4733,27 +4784,27 @@ class KibbleStore:
         for peer in self._peer_stores():
             await peer._async_own_delete_cat(name)
 
-    async def async_sync_cats_from(self, other: KibbleStore) -> int:
-        """Copies any missing enrolled cats (and coat descriptions) from a peer Kibble store."""
-        other_cats = await other.async_cats()
-        if not other_cats:
-            return 0
-        own_names = {str(c.get("name", "")) for c in await self.async_cats()}
-        own_descs = await self.async_cat_descriptions()
-        other_descs = await other.async_cat_descriptions()
-        added = 0
-        for c in other_cats:
-            name = str(c.get("name", "")).strip()
-            if not name:
-                continue
-            if name not in own_names:
-                await self._async_own_add_cat(name)
-                own_names.add(name)
-                added += 1
-            desc = (other_descs.get(name) or "").strip()
-            if desc and not (own_descs.get(name) or "").strip():
-                await self.async_set_cat_description(name, desc)
-        return added
+    async def async_cat_roster(self) -> list[tuple[str, str | None]]:
+        return await self._run(self._sync.cat_roster)
+
+    async def async_merge_cat_roster(self, roster: Sequence[tuple[str, str | None]]) -> int:
+        return await self._run(self._sync.merge_cat_roster, list(roster))
+
+    async def async_has_training(self) -> bool:
+        return await self._run(self._sync.has_training)
+
+    def models_lack(self, entry_id: str) -> bool:
+        """Whether a model built from this store's pooled gallery so far left out `entry_id`'s
+        gallery: some pooled read ran while that entry's store was not open. Nothing read yet
+        means nothing built yet, so nothing lacks it."""
+        return any(entry_id not in seen for seen in self._pool_views.values())
+
+    def _pool_peers(self, view: str) -> list[KibbleStore]:
+        """The peer stores a pooled gallery read of kind `view` includes, noted for `models_lack`
+        before the read starts, so a store that opens while the read runs counts as left out."""
+        peers = self._peer_stores()
+        self._pool_views[view] = frozenset(p.entry_id for p in peers)
+        return peers
 
     async def async_training_counts(self, cat: str) -> dict[str, int]:
         return await self._run(self._sync.training_counts, cat)

@@ -289,6 +289,18 @@ network about 2%. Now a label is saved and acknowledged at once and learning run
 - **Reads never wait.** `kibble/learning` is answered from memory and `kibble/cats` is a single store
   call (`async_cats_overview`; its live `spool_stats()` is bounded to 0.75 s, falling back to the
   last known value). The `clear_training` service no longer rebuilds inline either.
+- **Household (Feeder and Founty, 0.30.14).** The models are built from a pooled gallery: each
+  pooled read (`async_all_training_features`, `..._coral_features`, `..._dino_embeddings`) adds the
+  galleries of the sibling entries whose store is open, and notes which ones it included
+  (`KibbleStore.models_lack`). When an entry starts, its start-up task merges the cat roster
+  (names and coat descriptions) both ways, one store job per side, and bumps a sibling's
+  generation only when that sibling's models were built without this entry and this entry has
+  training rows. Its own models are built after the merge, from the pooled gallery, so it never
+  needs a relearn itself. At an ordinary Home Assistant restart both stores open before any model
+  is built, so nothing relearns; before 0.30.14 every restart bumped both generations and each
+  device ran a full pass (about 45 s, mostly the DINOv3 build; inferred from the code, not
+  observed). A closed store (`async_close`)
+  drops out of every pooled read and every sync.
 
 Status payload (WebSocket result, subscription event, and the one diagnostic
 `sensor.<device>_learning`, whose state is `state` and whose attributes are the other fields):
