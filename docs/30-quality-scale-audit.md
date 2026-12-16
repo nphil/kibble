@@ -184,8 +184,28 @@ the whole restart up. Now:
 
   `setup_seconds` steps since 0.30.13: `store_open`, `platforms_forwarded`, `setup_returned` are
   what setup itself does; `peers_synced`, `model_built`, `first_data`, `startup_done` are
-  background (`first_data` precedes `setup_returned` only when setup waited for it). Not yet
-  measured at a real restart: check `integration/setup_info` and `setup_seconds` after the next one.
+  background (`first_data` precedes `setup_returned` only when setup waited for it).
+
+  **Result, measured at the 11:46 EST restart on 2026-12-16 (0.30.13): 0.45 s, 28th of 215**
+  (0.30.11: 13.6 s and 14.2 s; 0.30.12: 4.1 s). All 143 enabled entities came up, none
+  unavailable. Home Assistant's whole start was 51 s; over the day's four restarts it was 40, 47,
+  49 and 51 s whatever Kibble took, so other integrations set it.
+
+  | Step | Cat Feeder | Founty | Note |
+  |---|---|---|---|
+  | `store_open` | 0.37 | 0.37 | |
+  | `platforms_forwarded` | 7.09 | 7.08 | wall clock; nearly all of it is waiting for shared base platforms, which Home Assistant does not count |
+  | `setup_returned` | 7.09 | 7.08 | no wait after the platforms |
+  | `peers_synced` | 14.35 | 14.41 | background; both stores opened within 2 ms, so both entries ran the sync |
+  | `model_built` | 15.00 | 15.01 | background |
+  | `first_data` | 16.37 | 16.27 | background: this is when the entities appear |
+  | `startup_done` | 18.38 | 17.82 | background |
+
+  Still open, background only: the cat sync took 2.5 s (one entry) and 7.3 s (both entries at
+  once). It asks each store for `training_embedding_counts`, which walks the whole training
+  gallery row by row, only to test "more than zero"; an early-exit check would do
+  [INFERENCE: not profiled, read from the code]. It no longer holds Home Assistant's start, but
+  it delays this integration's own entities by that much after a restart.
 
 Tests: `tests_ha/test_setup.py` (setup within budget with a never-answering feeder or CoralHub,
 setup not waiting for the start-up sweeps, no wait for the feeder while Home Assistant is
