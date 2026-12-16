@@ -138,8 +138,9 @@ the whole restart up. Now:
 - Push's connect/upgrade handshake is also bounded to 10 s now (`CONNECT_TIMEOUT_SECONDS`): a
   feeder that accepts the connection and never answers used to hold the push task for as long
   as the shared HTTP session allowed.
-- **What setup waits for, measured (0.30.12).** At a real restart on 2026-12-16 Home Assistant's own
-  "integration startup time" put Kibble first of 215 integrations at 13.6 s, well over the 5 s
+- **What setup waits for, measured (0.30.12).** At two real restarts on 2026-12-16 (both on 0.30.11,
+  02:28 and 03:10 EST) Home Assistant's own "integration startup time" put Kibble at 13.6 s (slowest
+  of 215 integrations) and 14.2 s (third of 215), well over the 5 s
   budget: the budget only bounds the wait for the feeder, not the local steps before it, and those
   ran one after another while Home Assistant's start-up was at its busiest. Since 0.30.12:
   - the platforms are forwarded side by side (still one isolated call each), not in turn;
