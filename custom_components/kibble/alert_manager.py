@@ -252,7 +252,7 @@ class AlertManager:
 
 _TITLES = {
     ALERT_FALLBACK_MODE: "running its backup software",
-    ALERT_MEAL_MISSED: "a meal was not dispensed",
+    ALERT_MEAL_MISSED: "a meal was not confirmed",
     ALERT_MEAL_SHORT: "a meal came out short",
 }
 

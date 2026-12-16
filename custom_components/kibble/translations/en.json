@@ -1069,8 +1069,8 @@
       "description": "{name} is not running Kibble's own feeder software; it fell back to the manufacturer's software it shipped with. Scheduled meals may not match your schedule while this lasts.\n\nCheck that the feeder is powered normally and on Wi-Fi. This resolves itself — and this issue clears — as soon as the feeder is running its own software again. If you switched software on purpose, this does not show."
     },
     "meal_missed": {
-      "title": "{name} did not dispense a meal",
-      "description": "The {meal} meal ({portions}) was not dispensed, and nothing shows that it was fed by hand.\n\nCheck the feeder and its food, then feed the cat if needed. This clears itself at the next meal that is dispensed, or when you press **Clear alerts** on the feeder."
+      "title": "{name}: a meal was not confirmed",
+      "description": "Home Assistant has no record that the {meal} meal ({portions}) was dispensed, by the schedule or by hand. Either the feeder did not feed, or it is offline and could not report the meal.\n\nCheck the feeder and its food, then feed the cat if needed. This clears itself at the next meal that is dispensed, or when you press **Clear alerts** on the feeder."
     },
     "meal_short": {
       "title": "{name} dispensed less than scheduled",
