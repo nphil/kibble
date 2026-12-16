@@ -89,7 +89,8 @@ returned, and this feeder's first poll is a dozen serial calls to a slow device 
 measured at a real restart), so awaiting it inside setup held the whole restart up. Setup now
 gives that poll no more than what is left of `const.SETUP_BUDGET_SECONDS`: `__init__.py` starts
 `async_poll_until_first_data` in a task the config entry owns and waits at most that long for
-it. A feeder that answers in time leaves setup looking exactly as it always did; a slow, absent
+it -- and not at all while Home Assistant itself is starting (0.30.13), when nothing but its
+start is waiting. A feeder that answers in time leaves setup looking exactly as it always did; a slow, absent
 or rebooting one delays nothing -- and no longer raises `ConfigEntryNotReady` either, since
 Home Assistant's retry back-off (5s growing to 80s) would only postpone the recovery. The task
 retries on its own (`FIRST_POLL_RETRY_MIN`..`FIRST_POLL_RETRY_MAX`), and the moment a poll
@@ -464,9 +465,10 @@ class KibbleCoordinator(DataUpdateCoordinator[KibbleData]):
         self.coral_task: asyncio.Task[None] | None = None
         self._first_data_callbacks: list[Callable[[], None]] = []
         # How long after start-up began each of its steps finished (`mark_setup`), in seconds:
-        # what `async_setup_entry` itself waited for (`store_open`, `peers_synced`,
-        # `platforms_forwarded`, `setup_returned`) and what landed in the background
-        # (`model_built`, `first_data`, `startup_done`). Shown in diagnostics.
+        # what `async_setup_entry` itself waited for (`store_open`, `platforms_forwarded`,
+        # `setup_returned`) and what landed in the background (`peers_synced`, `model_built`,
+        # `first_data`, `startup_done`; `first_data` comes before `setup_returned` when setup
+        # waited for it). Shown in diagnostics.
         self._setup_started = time.monotonic()
         self.setup_seconds: dict[str, float] = {}
         # See the module docstring's availability policy.
