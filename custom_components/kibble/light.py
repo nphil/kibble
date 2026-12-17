@@ -96,13 +96,12 @@ _EFFECT_LIST = [
 ]
 
 # W7H fountain red tank indicator LEDs (`clean_tank` and `dirty_tank`): the Telink MCU drives
-# 7 hardware-timed patterns plus `"auto"` (firmware signals low water / full waste tank) and `0`
-# (off) over `GET`/`POST /led`.
+# 5 hardware-timed patterns plus `"auto"` (firmware signals low water / full waste tank) and `0`
+# (off) over `GET`/`POST /led`. There is no breathe: the Telink firmware ignores its breathe mode
+# (wire codes 2 and 7 were "Breathe" / "Slow breathe" until 0.30.15; tested on camera 2026-12-17).
 FOUNTAIN_TANK_LED_EFFECTS: list[str] = [
     "Auto",
     "Solid",
-    "Breathe",
-    "Slow breathe",
     "Slow blink",
     "Blink",
     "Fast blink",
@@ -112,8 +111,6 @@ FOUNTAIN_TANK_LED_EFFECTS: list[str] = [
 _FOUNTAIN_WIRE_MODE_BY_EFFECT: dict[str, str | int] = {
     "Auto": "auto",
     "Solid": 3,
-    "Breathe": 2,
-    "Slow breathe": 7,
     "Slow blink": 4,
     "Blink": 1,
     "Fast blink": 5,

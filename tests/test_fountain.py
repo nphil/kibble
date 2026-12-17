@@ -309,8 +309,6 @@ async def test_fountain_tank_lights_effects_and_wire_contract() -> None:
     expected_effects = [
         ("Auto", "auto"),
         ("Solid", 3),
-        ("Breathe", 2),
-        ("Slow breathe", 7),
         ("Slow blink", 4),
         ("Blink", 1),
         ("Fast blink", 5),
