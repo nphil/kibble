@@ -212,9 +212,14 @@ the whole restart up. Now:
   entry (`KibbleStore.models_lack`) and this entry has training rows (`has_training`, one
   `LIMIT 1` query). An ordinary restart relearns nothing. Rules in
   [36-ai-pipeline.md](36-ai-pipeline.md), "Learning", "Household"; tests in
-  `tests/test_household_sync.py`. Not yet measured at a real restart: after the next one,
-  `peers_synced` minus `platforms_forwarded` should be well under a second, and neither device's
-  `kibble/learning` `last.finished` should move to the restart time.
+  `tests/test_household_sync.py`. **Measured at the 22:35 EST restart on 2026-12-16 (0.30.14):**
+  Kibble's share of the start 0.3 s (31st of 215); `peers_synced` came 0.07 s after
+  `platforms_forwarded` on the Cat Feeder (was 7.3 s) and 3.2 s on Founty, whose merge waited
+  behind the feeder store's own model read on that store's single thread (background, harmless).
+  The Cat Feeder did not relearn (last pass 21:56, before the restart). Founty ran one pass at
+  22:46, ten minutes later: 9 s, no answers, 3 newly embedded crops from CoralHub -- the embedding
+  backfill reporting new data, not the sync (a sync-caused pass would rebuild the whole gallery,
+  about 45 s, within two minutes of start).
 
 Tests: `tests_ha/test_setup.py` (setup within budget with a never-answering feeder or CoralHub,
 setup not waiting for the start-up sweeps, no wait for the feeder while Home Assistant is
