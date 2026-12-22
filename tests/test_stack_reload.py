@@ -11,7 +11,7 @@ one), so most of these are plain sync tests.
 from __future__ import annotations
 
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock, call
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from kibble.api import KibbleConnectionError
@@ -21,16 +21,17 @@ from kibble.stacks import Stack
 
 def _bare_coordinator(*, last_confirmed_stack: Stack | None) -> KibbleCoordinator:
     """A real (uninitialized) `KibbleCoordinator` with only what `_check_stack_change`/
-    `_async_update_data` read set by hand. `async_create_task` closes whatever coroutine
-    `_schedule_ingest` hands it (ingest itself is out of scope here) but still records the
-    call, so `async_reload`'s plain string return value passes through untouched for the
-    reload-scheduling assertions below."""
+    `_async_update_data` read set by hand. The entry's `async_create_background_task` closes the
+    coroutine `_schedule_ingest` hands it (ingest itself is out of scope here); `hass.
+    async_create_task` only records the reload for the assertions below."""
     coord = object.__new__(KibbleCoordinator)
     coord.hass = SimpleNamespace(
-        async_create_task=Mock(side_effect=lambda coro: coro.close() if hasattr(coro, "close") else None),
+        async_create_task=Mock(),
         config_entries=SimpleNamespace(async_reload=Mock(return_value="reload-coro")),
     )
-    coord.entry = SimpleNamespace(entry_id="entry1")
+    coord.entry = SimpleNamespace(
+        entry_id="entry1", async_create_background_task=lambda _hass, coro, _name: coro.close()
+    )
     coord._last_confirmed_stack = last_confirmed_stack
     coord.client = AsyncMock()
     coord.data = None
@@ -185,10 +186,7 @@ async def test_a_successful_poll_confirming_a_new_stack_reloads_exactly_once(
 
     assert result is fresh
     coord.hass.config_entries.async_reload.assert_called_once_with("entry1")
-    # `async_create_task` also carries the always-scheduled ingest task after every successful
-    # cycle now (docs/36-ai-pipeline.md) -- assert the reload is among its calls, not that it
-    # is the only one.
-    assert call("reload-coro") in coord.hass.async_create_task.call_args_list
+    coord.hass.async_create_task.assert_called_once_with("reload-coro")
 
 
 # --- the vendor stack's `/events` is not ingested (ingest.py drops id-less rows as well) ----------
@@ -197,7 +195,8 @@ async def test_a_successful_poll_confirming_a_new_stack_reloads_exactly_once(
 @pytest.mark.parametrize(("stack", "ingested"), [(Stack.VENDOR, False), (Stack.LIBREFEED, True), (None, True)])
 def test_the_coordinator_hands_the_vendor_stacks_events_to_no_one(stack, ingested) -> None:
     coord = object.__new__(KibbleCoordinator)
-    coord.hass = SimpleNamespace(async_create_task=Mock())
+    coord.hass = SimpleNamespace()
+    coord.entry = SimpleNamespace(async_create_background_task=Mock())
     coord._ingest_task = None
     coord._async_run_ingest = Mock(return_value="ingest-coro")
     event = SimpleNamespace(event_id=1)

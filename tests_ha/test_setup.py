@@ -390,7 +390,8 @@ async def configured_entry(
     entry = _make_entry()
     entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(entry.entry_id)
-    await hass.async_block_till_done()
+    # The first ingest runs in the background, and most tests start from its result.
+    await hass.async_block_till_done(wait_background_tasks=True)
     assert entry.state is ConfigEntryState.LOADED
     # `_async_forward_platforms_isolated` swallows one bad platform's exception so the other
     # eleven still load (__init__.py's own docstring) -- state LOADED alone only proves at
@@ -431,6 +432,38 @@ async def test_setup_and_unload_round_trip(
     assert await hass.config_entries.async_unload(entry2.entry_id)
     await hass.async_block_till_done()
     assert entry2.state is ConfigEntryState.NOT_LOADED
+
+
+async def test_a_slow_ingest_neither_holds_up_home_assistants_start_nor_outlives_the_entry(
+    hass: HomeAssistant,
+    enable_custom_integrations: None,
+    fake_agent: FakeFeeder,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Home Assistant waits for every ordinary task before it reports "started"
+    (`async_block_till_done`), and the first ingest after a real restart took 40 s. It must not
+    be one of them, and unloading must stop it before the store closes."""
+    ingesting = asyncio.Event()
+    stopped = asyncio.Event()
+
+    async def _never_ends(*_args: Any) -> None:
+        ingesting.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            stopped.set()
+
+    monkeypatch.setattr("custom_components.kibble.ingest.Ingestor.async_ingest", _never_ends)
+    entry = _make_entry()
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    async with asyncio.timeout(5):
+        await ingesting.wait()
+        await hass.async_block_till_done()
+    assert not stopped.is_set()
+
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    assert stopped.is_set()
 
 
 async def test_ingest_writes_real_store_files(

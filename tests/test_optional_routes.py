@@ -25,14 +25,19 @@ from kibble.coordinator import KibbleCoordinator
 def _coordinator_for_fetch(client: AsyncMock) -> KibbleCoordinator:
     """A real (uninitialized) `KibbleCoordinator` with only what `_fetch_all`/
     `_async_update_data` read set by hand -- same `object.__new__` approach as
-    `test_coordinator_availability.py`/`test_stack_select.py`. `hass.async_create_task` closes
+    `test_coordinator_availability.py`/`test_stack_select.py`. `entry.async_create_background_task` closes
     the ingest coroutine `_schedule_ingest` hands it rather than running it: ingest itself is
     exercised in `test_ingest_scheduling.py`-style coverage elsewhere, and an unclosed
     coroutine would otherwise warn."""
     coord = object.__new__(KibbleCoordinator)
-    coord.hass = SimpleNamespace(async_create_task=lambda coro: coro.close())
+    coord.hass = SimpleNamespace()
     coord.client = client
-    coord.entry = SimpleNamespace(entry_id="entry1", title="Cat Feeder", options={})
+    coord.entry = SimpleNamespace(
+        entry_id="entry1",
+        title="Cat Feeder",
+        options={},
+        async_create_background_task=lambda _hass, coro, _name: coro.close(),
+    )
     coord.data = None
     coord.consecutive_failures = 0
     coord.last_error = None

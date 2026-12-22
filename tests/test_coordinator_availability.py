@@ -24,13 +24,15 @@ from homeassistant.helpers.update_coordinator import UpdateFailed
 
 def _bare_coordinator(*, data=None, consecutive_failures: int = 0) -> KibbleCoordinator:
     """A real (uninitialized) `KibbleCoordinator` with only what the methods under test read.
-    `hass.async_create_task` closes whatever coroutine `_schedule_ingest` hands it after a
+    `entry.async_create_background_task` closes whatever coroutine `_schedule_ingest` hands it after a
     successful cycle -- ingest itself is out of scope here."""
     coord = object.__new__(KibbleCoordinator)
-    coord.hass = SimpleNamespace(
-        async_create_task=lambda coro: coro.close() if hasattr(coro, "close") else None
+    coord.hass = SimpleNamespace()
+    coord.entry = SimpleNamespace(
+        entry_id="entry1",
+        title="Cat Feeder",
+        async_create_background_task=lambda _hass, coro, _name: coro.close(),
     )
-    coord.entry = SimpleNamespace(entry_id="entry1", title="Cat Feeder")
     coord.client = AsyncMock()
     coord.data = data
     coord.consecutive_failures = consecutive_failures

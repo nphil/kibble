@@ -147,6 +147,11 @@ event rows (`device_event_id` 0, no cat/picture/photo/clip/review/sample/childre
 hands the ingestor no events at all while `detected_stack` is `vendor` (feeds are still ingested on both
 stacks). See [44-feeder-alerts.md](44-feeder-alerts.md).
 
+Ingest, the skipped-feed copy and the purge run as background tasks of the config entry
+(`KibbleCoordinator._async_run_in_background`), never `hass.async_create_task`: Home Assistant waits
+for ordinary tasks before it finishes starting, and the first ingest after a restart takes about
+40 s. Unloading cancels them before the store closes; the write-then-acknowledge order makes that safe.
+
 Training caps per cat (`store.py`): auto-learned rows have their own budget
 `TRAINING_AUTO_CAP_PER_CAT` = 400 -- only `auto` rows count against it, human rows
 (label/upload/import) never use it up; excess auto rows go most-redundant, then lowest-confidence,

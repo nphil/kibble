@@ -139,7 +139,7 @@ import contextlib
 import logging
 import random
 import time
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Coroutine, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, TypeVar
@@ -491,6 +491,7 @@ class KibbleCoordinator(DataUpdateCoordinator[KibbleData]):
         # the poll/push paths' own single-in-flight discipline.
         self._ingest_task: asyncio.Task[None] | None = None
         self._skip_task: asyncio.Task[None] | None = None
+        self._purge_task: asyncio.Task[None] | None = None
         #: Skipped feeds already copied into the store this run (see `_ingest_skips`).
         self._skips_seen: set[str] = set()
         # The debounced learning job (`learning.py`): `__init__.py` attaches it right after this
@@ -577,7 +578,8 @@ class KibbleCoordinator(DataUpdateCoordinator[KibbleData]):
 
     async def async_cancel_startup(self) -> None:
         """Stops the learning job, the identity-snapshot task, the background first-poll task,
-        then the CoralHub task it starts, and forgets any entity creation still waiting for data.
+        the store work a poll starts (ingest, skipped feeds, purge), then the CoralHub task, and
+        forgets any entity creation still waiting for data.
         First thing on unload: left running, the poll task could land its poll between the
         platforms being unloaded and Home Assistant cancelling it, and add entities to a platform
         that no longer exists; and the learning job and CoralHub's task would still be using the
@@ -596,6 +598,18 @@ class KibbleCoordinator(DataUpdateCoordinator[KibbleData]):
         if task is not None and not task.done():
             task.cancel()
             await asyncio.wait({task})
+        # After the start-up task, whose poll starts the ingest. Safe to cut short: a row is
+        # written before it is acknowledged, so the next start picks up whatever is left.
+        store_tasks = {
+            t
+            for t in (self._ingest_task, self._skip_task, self._purge_task)
+            if t is not None and not t.done()
+        }
+        self._ingest_task = self._skip_task = self._purge_task = None
+        for t in store_tasks:
+            t.cancel()
+        if store_tasks:
+            await asyncio.wait(store_tasks)
         # After the start-up task, which is what starts the alerts: stopped before it, they could
         # still be started by it afterwards and outlive the entry.
         if self.alerts is not None:
@@ -609,8 +623,16 @@ class KibbleCoordinator(DataUpdateCoordinator[KibbleData]):
         """Runs one retention purge now (background task) and schedules an hourly one for the
         life of the entry -- docs/36-ai-pipeline.md: "Runs at startup and hourly". Returns the
         unsubscribe callback for `entry.async_on_unload`."""
-        self.hass.async_create_task(self._async_purge())
+        self._purge_task = self._async_run_in_background(self._async_purge(), "retention purge")
         return async_track_time_interval(self.hass, self._async_purge_scheduled, timedelta(hours=1))
+
+    def _async_run_in_background(
+        self, work: Coroutine[Any, Any, None], name: str
+    ) -> asyncio.Task[None]:
+        """Starts store work Home Assistant must not wait for. It waits for every ordinary task
+        (`hass.async_create_task`) before it finishes starting, and the first ingest after a
+        restart takes about 40 s (measured 2026-12-21: it was the last thing start-up waited for)."""
+        return self.entry.async_create_background_task(self.hass, work, f"kibble {name}")
 
     async def _async_purge_scheduled(self, _now: datetime) -> None:
         await self._async_purge()
@@ -763,7 +785,9 @@ class KibbleCoordinator(DataUpdateCoordinator[KibbleData]):
         fresh = [s for s in skips if _skip_uid(s) not in self._skips_seen]
         if not fresh or (self._skip_task is not None and not self._skip_task.done()):
             return
-        self._skip_task = self.hass.async_create_task(self._async_ingest_skips(fresh))
+        self._skip_task = self._async_run_in_background(
+            self._async_ingest_skips(fresh), "skipped-feed ingest"
+        )
 
     async def _async_ingest_skips(self, fresh: Sequence[SkippedFeed]) -> None:
         try:
@@ -784,7 +808,9 @@ class KibbleCoordinator(DataUpdateCoordinator[KibbleData]):
             # `Ingestor.async_ingest`, which also drops any id-less row on its own.
             events = ()
         if self._ingest_task is None or self._ingest_task.done():
-            self._ingest_task = self.hass.async_create_task(self._async_run_ingest(events, data.feeds))
+            self._ingest_task = self._async_run_in_background(
+                self._async_run_ingest(events, data.feeds), "ingest"
+            )
 
     async def _async_run_ingest(
         self, events: Sequence[DetectionEvent], feeds: Sequence[FeedRecord]

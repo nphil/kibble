@@ -31,6 +31,7 @@ def _bare_coordinator(*, data=None) -> KibbleCoordinator:
     coord.coral_task = None
     coord.learning = None
     coord._snapshot_task = None
+    coord._ingest_task = coord._skip_task = coord._purge_task = None
     coord._first_data_callbacks = []
     return coord
 
