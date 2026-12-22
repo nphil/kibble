@@ -367,6 +367,8 @@ FOUNTAIN_SENSORS: tuple[KibbleFountainSensorDescription, ...] = (
             "waiting_for": f.refill_waiting,
             "paused_until": _epoch_to_iso(f.refill_paused_until),
             "refills_24h": f.refills_24h,
+            "last_splash": _epoch_to_iso(f.last_splash),
+            "splash_guard_until": _epoch_to_iso(f.splash_guard_until),
         },
     ),
 )

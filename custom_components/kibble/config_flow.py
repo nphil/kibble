@@ -26,6 +26,8 @@ from .const import (
     CONF_HOST,
     CONF_NAME,
     CONF_PORT,
+    CONF_NOTIFY_SERVICE,
+    CONF_SPLASH_NOTIFY,
     CONF_STREAM_URL,
     CONF_RETENTION_DAYS,
     CONF_SCRYPTED_CLIPS_URL,
@@ -34,6 +36,8 @@ from .const import (
     CONF_VISION_JUDGE_URL,
     DEFAULT_FEEDER_NAME,
     DEFAULT_FOUNTAIN_NAME,
+    DEFAULT_NOTIFY_SERVICE,
+    DEFAULT_SPLASH_NOTIFY,
     DEFAULT_PORT,
     DEFAULT_RETENTION_DAYS,
     DEFAULT_VISION_JUDGE_MODEL,
@@ -140,6 +144,9 @@ class KibbleOptionsFlow(OptionsFlowWithReload):
     ever recorded -- same "empty means off" shape as `scrypted_clips_url`, and stored the same
     way (trailing slash removed). `vision_judge_model`: the model alias to request; defaults to
     `qwen3-vl-4b`, the bake-off's own persistent llama-swap model id.
+
+    `splash_notify` (default on) and `notify_service`: one phone notice per splash session on a
+    fountain entry, sent to that `notify.*` service (`splash.py`, docs/43-fountain-automation.md).
     """
 
     async def async_step_init(
@@ -156,6 +163,8 @@ class KibbleOptionsFlow(OptionsFlowWithReload):
             judge_model = (user_input.get(CONF_VISION_JUDGE_MODEL) or "").strip() or DEFAULT_VISION_JUDGE_MODEL
             coralhub_url = (user_input.get(CONF_CORALHUB_URL) or "").strip().rstrip("/")
             coralhub_token = (user_input.get(CONF_CORALHUB_TOKEN) or "").strip()
+            splash_notify = bool(user_input.get(CONF_SPLASH_NOTIFY, DEFAULT_SPLASH_NOTIFY))
+            notify_service = (user_input.get(CONF_NOTIFY_SERVICE) or "").strip() or DEFAULT_NOTIFY_SERVICE
             try:
                 retention_days = int(user_input.get(CONF_RETENTION_DAYS, DEFAULT_RETENTION_DAYS))
             except (TypeError, ValueError):
@@ -173,12 +182,15 @@ class KibbleOptionsFlow(OptionsFlowWithReload):
                 errors[CONF_VISION_JUDGE_URL] = "not_http"
             if coralhub_url and not coralhub_url.startswith(("http://", "https://")):
                 errors[CONF_CORALHUB_URL] = "not_http"
+            if not notify_service.startswith("notify.") or notify_service == "notify.":
+                errors[CONF_NOTIFY_SERVICE] = "not_notify_service"
             if errors:
                 return self.async_show_form(
                     step_id="init",
                     data_schema=self._schema(
                         url, stream_entity, address, enable_schedule_writes, retention_days,
                         clips_url, scrypted_device_id, judge_url, judge_model, coralhub_url, coralhub_token,
+                        splash_notify, notify_service,
                     ),
                     errors=errors,
                 )
@@ -195,6 +207,8 @@ class KibbleOptionsFlow(OptionsFlowWithReload):
                     CONF_VISION_JUDGE_MODEL: judge_model,
                     CONF_CORALHUB_URL: coralhub_url,
                     CONF_CORALHUB_TOKEN: coralhub_token,
+                    CONF_SPLASH_NOTIFY: splash_notify,
+                    CONF_NOTIFY_SERVICE: notify_service,
                 }
             )
         options = self.config_entry.options
@@ -212,6 +226,8 @@ class KibbleOptionsFlow(OptionsFlowWithReload):
                 options.get(CONF_VISION_JUDGE_MODEL, DEFAULT_VISION_JUDGE_MODEL),
                 options.get(CONF_CORALHUB_URL, ""),
                 options.get(CONF_CORALHUB_TOKEN, ""),
+                options.get(CONF_SPLASH_NOTIFY, DEFAULT_SPLASH_NOTIFY),
+                options.get(CONF_NOTIFY_SERVICE, DEFAULT_NOTIFY_SERVICE),
             ),
         )
 
@@ -228,6 +244,8 @@ class KibbleOptionsFlow(OptionsFlowWithReload):
         vision_judge_model: str,
         coralhub_url: str,
         coralhub_token: str,
+        splash_notify: bool = DEFAULT_SPLASH_NOTIFY,
+        notify_service: str = DEFAULT_NOTIFY_SERVICE,
     ) -> vol.Schema:
         return vol.Schema(
             {
@@ -256,5 +274,7 @@ class KibbleOptionsFlow(OptionsFlowWithReload):
                 ): selector.TextSelector(
                     selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)
                 ),
+                vol.Optional(CONF_SPLASH_NOTIFY, default=splash_notify): bool,
+                vol.Optional(CONF_NOTIFY_SERVICE, default=notify_service): str,
             }
         )

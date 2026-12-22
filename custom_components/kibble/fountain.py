@@ -294,6 +294,10 @@ class FountainState:
     refill_waiting: str | None = None
     refill_paused_until: int | None = None
     refills_24h: int | None = None
+    #: Unix time of the last splash visit (a cat playing in the tray) and until when the refill
+    #: waits for the cat to stay away because of it (`splash_guard` in `refill_waiting`).
+    last_splash: int | None = None
+    splash_guard_until: int | None = None
     alerts: tuple[str, ...] = ()
 
     @classmethod
@@ -502,6 +506,8 @@ class FountainState:
             refill_waiting=_as_str(automation.get("refill_waiting")),
             refill_paused_until=_as_epoch(automation.get("refill_paused_until")),
             refills_24h=max(0, refills_24h) if refills_24h is not None else None,
+            last_splash=_as_epoch(automation.get("last_splash")),
+            splash_guard_until=_as_epoch(automation.get("splash_guard_until")),
             alerts=_parse_alerts(raw.get("alerts")),
         )
 

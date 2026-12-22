@@ -42,6 +42,7 @@ from .const import (
 from .store import VENDOR_SCHEDULER_FEED_PREFIX, KibbleStore, _utc_date
 
 if TYPE_CHECKING:
+    from .splash import SplashNotifier
     from homeassistant.core import HomeAssistant
 
     from .coordinator import KibbleCoordinator
@@ -517,6 +518,8 @@ class Ingestor:
     """Consumes one poll/push cycle's `events`/`feeds` for one config entry."""
 
     _local_recorder: LocalClipRecorder | None = None
+    #: One phone notice per splash session (`splash.py`); wired by `__init__.py`, `None` in tests.
+    splash_notifier: SplashNotifier | None = None
 
     def __init__(
         self,
@@ -659,14 +662,18 @@ class Ingestor:
             if total_bowl_s > 0:
                 bowl_s = round(total_bowl_s, 2)
 
+        # The device reports a visit in which a cat played in the fountain's tray water as class
+        # "play". It is stored as a visit (never an eat, so no drink is counted) flagged `played`.
+        played = event.kind == "play"
         await self._store.async_upsert_event(
             uid=uid,
             device_event_id=event.event_id,
-            kind=event.kind,
+            kind="visit" if played else event.kind,
+            played=played,
             start=event.ts,
             end=event.end,
             open_=event.open,
-            eat_start=event.eat_start,
+            eat_start=None if played else event.eat_start,
             scene=scene,
             scene_k=event.scene_k,
             subjects=[subject.as_json() for subject in event.subjects] if event.subjects is not None else None,
@@ -737,6 +744,8 @@ class Ingestor:
         if new_samples:
             await self._engine.async_classify_event(uid)
         await self._engine.async_replan_session(uid)
+        if played and self.splash_notifier is not None:
+            self.splash_notifier.observe(uid, event.end or event.ts)
         if self.vision_judge is not None and not event.open and event.kind in ("eat", "visit"):
             # Debounced (docs/40-vision-judge.md): scheduling again on every poll of the same
             # closed event is a cheap restart, so a late-arriving `after` frame or a scene

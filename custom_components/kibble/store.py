@@ -793,6 +793,9 @@ class _SyncStore:
         for column, decl in (
             ("from_photos", "INTEGER NOT NULL DEFAULT 0"), ("ate_confirmed", "INTEGER NOT NULL DEFAULT 0"),
             ("bowl_s", "REAL"),
+            # A cat played in the fountain's tray water during this visit (the device reports
+            # class "play"): shown as "Played", never counted as a drink (docs/43).
+            ("played", "INTEGER NOT NULL DEFAULT 0"),
         ):
             if column not in event_columns:
                 self.conn.execute(f"ALTER TABLE events ADD COLUMN {column} {decl}")
@@ -1076,6 +1079,7 @@ class _SyncStore:
         scene_k: int | None = None,
         subjects: Sequence[Mapping[str, Any]] | None = None,
         bowl_s: float | None = None,
+        played: bool = False,
     ) -> None:
         """Insert-or-update the non-identity columns only. `cat`/`identity_status`/
         `confidence`/`reviewed` are never touched here -- only classification/review writes
@@ -1103,8 +1107,8 @@ class _SyncStore:
         self.conn.execute(
             """
             INSERT INTO events(uid, device_event_id, kind, start, end, open, eat_start,
-                                scene, scene_k, subjects, before, after, bowl_s, reviewed, updated)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
+                                scene, scene_k, subjects, before, after, bowl_s, played, reviewed, updated)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
             ON CONFLICT(uid) DO UPDATE SET
                 kind=CASE WHEN events.reviewed=1 THEN events.kind ELSE excluded.kind END,
                 end=excluded.end, open=excluded.open, eat_start=excluded.eat_start,
@@ -1114,14 +1118,24 @@ class _SyncStore:
                 before=COALESCE(events.before, excluded.before),
                 after=COALESCE(events.after, excluded.after),
                 bowl_s=COALESCE(excluded.bowl_s, events.bowl_s),
+                played=excluded.played,
                 updated=excluded.updated
             """,
             (
                 uid, device_event_id, kind, start, end, int(open_), eat_start,
-                scene, scene_k, subjects_json, before, after, bowl_s_val, now,
+                scene, scene_k, subjects_json, before, after, bowl_s_val, int(played), now,
             ),
         )
         self.conn.commit()
+
+    def event_cat_names(self, uid: str) -> list[str]:
+        """The identified cats of one visit (the visit itself, or its per-cat parts), in order."""
+        rows = self.conn.execute(
+            "SELECT DISTINCT cat FROM events WHERE (uid=? OR parent_uid=?) AND cat IS NOT NULL "
+            "ORDER BY start, uid",
+            (uid, uid),
+        ).fetchall()
+        return [row["cat"] for row in rows if _identified(row["cat"])]
 
     def close_orphaned_open(self, live_open_uids: Collection[str]) -> int:
         """Closes every row still marked open whose session the feeder no longer reports as
@@ -2056,6 +2070,7 @@ class _SyncStore:
             "after": _asset(self.entry_id, row["after"]),
             "sample_count": len(candidates),
             "bowl_s": row["bowl_s"],
+            "played": bool(row["played"]),
             "clip": self._clip_payload(row),
             "session": row["parent_uid"],
         }
@@ -2379,6 +2394,7 @@ class _SyncStore:
             "confidence": row["confidence"] if identity_status == "auto" else None,
             "scene": _asset(self.entry_id, row["scene"]), "before": _asset(self.entry_id, row["before"]),
             "after": _asset(self.entry_id, row["after"]), "bowl_s": row["bowl_s"],
+            "played": bool(row["played"]),
             "clip": self._clip_payload(row), "session": row["parent_uid"],
         }
 
@@ -3098,13 +3114,15 @@ class _SyncStore:
             else:
                 start = max(row["start"], min([*times, *firsts]))
                 end = None if row["open"] else min(session_end, max([*times, *lasts]))
+            # A play visit is never an automatic eat; only a human can say it was one.
+            ate = part.ate and (part.reviewed or not row["played"])
             eat_starts = [spans[sid].eat_start for sid in subject_ids if sid in spans and spans[sid].eat_start is not None]
-            eat_start = (min(eat_starts) if eat_starts else row["eat_start"]) if part.ate else None
-            kind = "eat" if part.ate else "visit"
+            eat_start = (min(eat_starts) if eat_starts else row["eat_start"]) if ate else None
+            kind = "eat" if ate else "visit"
             status = "reviewed" if part.reviewed else "auto"
             confidence = None if part.reviewed else part.confidence
-            before = row["before"] if part.ate else None
-            after = row["after"] if part.ate else None
+            before = row["before"] if ate else None
+            after = row["after"] if ate else None
             child_bowl_s: float | None = None
             if row["subjects"]:
                 try:
@@ -3123,10 +3141,10 @@ class _SyncStore:
             if old is None:
                 self.conn.execute(
                     "INSERT INTO events(uid, device_event_id, kind, start, end, open, eat_start, scene, "
-                    "before, after, bowl_s, cat, identity_status, confidence, reviewed, updated, parent_uid, hidden) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)",
+                    "before, after, bowl_s, played, cat, identity_status, confidence, reviewed, updated, parent_uid, hidden) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)",
                     (child_uid, row["device_event_id"], kind, start, end, int(bool(row["open"])), eat_start,
-                     row["scene"], before, after, child_bowl_s, part.cat, status, confidence, int(part.reviewed), now, session_uid),
+                     row["scene"], before, after, child_bowl_s, row["played"], part.cat, status, confidence, int(part.reviewed), now, session_uid),
                 )
                 changed = True
             else:
@@ -3134,7 +3152,7 @@ class _SyncStore:
                     "kind": kind, "start": start, "end": end, "open": int(bool(row["open"])),
                     "eat_start": eat_start, "scene": row["scene"], "before": before, "after": after,
                     "bowl_s": child_bowl_s if child_bowl_s is not None else old["bowl_s"],
-                    "cat": part.cat, "identity_status": status, "confidence": confidence,
+                    "played": row["played"], "cat": part.cat, "identity_status": status, "confidence": confidence,
                     "reviewed": int(part.reviewed), "hidden": 0,
                 }
                 updates = {
@@ -4501,6 +4519,9 @@ class KibbleStore:
 
     async def async_upsert_event(self, **kwargs: Any) -> None:
         await self._run(lambda: self._sync.upsert_event(**kwargs))
+
+    async def async_event_cat_names(self, uid: str) -> list[str]:
+        return await self._run(self._sync.event_cat_names, uid)
 
     async def async_close_orphaned_open(self, live_open_uids: Collection[str]) -> int:
         return await self._run(self._sync.close_orphaned_open, live_open_uids)

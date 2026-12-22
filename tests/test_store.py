@@ -2531,3 +2531,22 @@ def test_the_cleanup_runs_once_so_a_later_id_less_row_is_left_to_the_ingest_gate
 
     store = _SyncStore(tmp_path, "entry1")  # an ordinary later open: schema already current
     assert later in _uids(store, "events")
+
+
+# --- played visits (a cat splashing in the fountain tray) -----------------------------------
+
+
+def test_a_played_visit_is_flagged_never_an_eat_and_survives_a_split_replan(tmp_path: Path) -> None:
+    store = _SyncStore(tmp_path, "entry1")
+    _insert_event(store, "e1", 100, played=True, eat_start=None)
+    _insert_event(store, "e2", 500)
+    detail = store.event_detail("e1")
+    assert detail is not None
+    assert detail["event"]["played"] is True
+    assert detail["event"]["kind"] == "visit"
+    other = store.event_detail("e2")
+    assert other is not None and other["event"]["played"] is False
+    assert store.conn.execute("SELECT COUNT(*) FROM events WHERE kind IN ('eat','drink')").fetchone()[0] == 0
+    # Re-polling the same open visit keeps the flag in step with the device.
+    _insert_event(store, "e1", 100, played=False)
+    assert store.event_detail("e1")["event"]["played"] is False

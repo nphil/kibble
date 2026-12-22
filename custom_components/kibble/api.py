@@ -672,7 +672,7 @@ class DetectionEvent:
     ts: int
     end: int | None
     open: bool
-    kind: str  # "visit" | "eat"
+    kind: str  # "visit" | "eat" | "play" (a visit that splashed in the fountain tray)
     eat_start: int | None
     scene: str | None
     samples: tuple[Sample, ...]

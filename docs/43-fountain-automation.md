@@ -10,7 +10,7 @@ firmware lacks the new fields and every one parses to `None` / empty.
 `water_change_cycle_days` (1–14), `do_not_disturb` (= quiet hours on), `dnd_from_min`,
 `dnd_till_min` (minute of day, device local time; from == till = all day), `quiet_now`,
 `sound_enable` (the fountain's beeps), `automation{last_refill,last_flush,next_flush,flush_waiting,
-refill_waiting,refill_paused_until,refills_24h}` (unix seconds), `alerts[]`.
+refill_waiting,refill_paused_until,refills_24h,last_splash,splash_guard_until}` (unix seconds), `alerts[]`.
 
 Behaviour: *smart* = water flows while a cat is at the fountain and 3 min after, else rests (falls
 back to the intermittent rhythm when camera pet detection is off). *Intermittent* = `flow_on_min`
@@ -77,3 +77,24 @@ Stack · Video timestamp overlay · Water flow: on time · Water flow: pause tim
 
 **Diagnostic** Cloud connection (enabled); disabled until wanted: Controller firmware, Firmware,
 Processor temperature, Supply voltage, Wi-Fi network/signal, Reachable.
+
+## Splash (a cat playing in the tray water)
+The firmware recognises play from the tray level (`librefeed/boards/petkit-eversweet-ultra/NOTES.md`
+§13) and reports that visit in `/events` with class `play`.
+
+- **Store:** `ingest.py` saves it as a normal `visit` (never an `eat`, so it is never a drink in
+  any count or "last seen drinking") with the `events.played` column set. The device may change
+  its mind while the visit is open, so every poll rewrites the flag; split children inherit it,
+  and a play visit is never auto-split into an "ate" part.
+- **Wire (`kibble/timeline`, `kibble/event`):** every event dict has `played` (bool); a card shows
+  such a row as "Played" instead of the visit/eat label.
+- **State:** `automation.last_splash` / `splash_guard_until` become attributes of the
+  "last tray refill" sensor; `refill_waiting == "splash_guard"` means the refill waits for the
+  cat to stay away 10 min.
+- **Phone notice (`splash.py`):** one `notify` message per splash session, "Pancake is playing in the
+  fountain water" ("A cat is playing…" if the cat is not identified; two cats are both named). A session ends
+  after 30 min with no play visit, so the next splash after that notifies again. The notice waits
+  20 s for the identity engine, is skipped for a visit older than 10 min (restarts) and if the
+  service does not exist. Options (fountain entry, Settings > Devices > Configure): `splash_notify`
+  (default on) and `notify_service` (default `notify.mobile_app_my_phone`); both are read when
+  sending, so no reload is needed.

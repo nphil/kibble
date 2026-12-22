@@ -1004,14 +1004,17 @@
           "vision_judge_url": "Vision judge server (optional)",
           "vision_judge_model": "Vision judge model alias",
           "coralhub_url": "CoralHub server (optional)",
-          "coralhub_token": "CoralHub API token"
+          "coralhub_token": "CoralHub API token",
+          "splash_notify": "Phone notice when a cat plays in the fountain (fountain only)",
+          "notify_service": "Notify service for that notice"
         }
       }
     },
     "error": {
       "not_rtsp": "Must be an rtsp:// URL.",
       "not_mac": "Must be a MAC address, e.g. AA:BB:CC:DD:EE:FF.",
-      "not_http": "Must be an http:// or https:// URL."
+      "not_http": "Must be an http:// or https:// URL.",
+      "not_notify_service": "Must be a notify service, e.g. notify.mobile_app_your_phone."
     }
   },
   "exceptions": {

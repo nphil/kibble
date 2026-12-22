@@ -109,6 +109,7 @@ from .errors import (
 )
 from .ingest import IdentityEngine, Ingestor
 from .judge import VisionJudge
+from .splash import SplashNotifier
 from .learning import LearningManager
 from .store import KibbleStore
 from .views import KibbleClipView, KibbleMediaView, KibbleUploadAvatarView, KibbleUploadTrainingView
@@ -497,6 +498,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: KibbleConfigEntry) -> bo
     )
     coordinator = KibbleCoordinator(hass, entry, client, store, engine, ingestor)
     ingestor.coordinator = coordinator
+    ingestor.splash_notifier = SplashNotifier(hass, entry, store)
+    entry.async_on_unload(ingestor.splash_notifier.cancel)
     vision_judge.coordinator = coordinator
     # The learning job (`learning.py`): the store tells it whenever the training gallery changes,
     # so a label never waits for -- or has to ask for -- a relearn. Also notifies sibling Kibble
