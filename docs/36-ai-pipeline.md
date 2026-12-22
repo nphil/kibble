@@ -151,6 +151,7 @@ Ingest, the skipped-feed copy and the purge run as background tasks of the confi
 (`KibbleCoordinator._async_run_in_background`), never `hass.async_create_task`: Home Assistant waits
 for ordinary tasks before it finishes starting, and the first ingest after a restart takes about
 40 s. Unloading cancels them before the store closes; the write-then-acknowledge order makes that safe.
+The first poll reads the cats' last known values from the store, so their entities do not wait for it.
 
 Training caps per cat (`store.py`): auto-learned rows have their own budget
 `TRAINING_AUTO_CAP_PER_CAT` = 400 -- only `auto` rows count against it, human rows

@@ -935,7 +935,13 @@ class KibbleCoordinator(DataUpdateCoordinator[KibbleData]):
         # Identity is never part of the poll -- it is pushed in separately by ingest/store
         # mutations (see `async_refresh_identity_snapshot`) and simply carried forward
         # unchanged here, the same way `push.merge_frame` never touches it either.
-        identity = self.data.identity if self.data is not None else DeviceIdentitySummary.empty()
+        # The first poll takes it from the store: what the last run recorded shows at once, not
+        # after the first ingest, which runs in the background for up to minutes after a restart.
+        identity = (
+            self.data.identity
+            if self.data is not None
+            else await self.store.async_identity_summary()
+        )
         return KibbleData(
             state=state,
             schedule=schedule,

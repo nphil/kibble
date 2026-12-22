@@ -64,7 +64,7 @@ from custom_components.kibble.coral_client import CoralHubClient
 from custom_components.kibble.ingest import IdentityEngine
 from custom_components.kibble.learning import LearningManager
 from custom_components.kibble.push import KibblePushUnsupported
-from custom_components.kibble.store import KibbleStore
+from custom_components.kibble.store import DeviceIdentitySummary, KibbleStore
 
 # The real production entry id this will eventually run against (per the assignment).
 ENTRY_ID = "01M2HWYNKK5HMBR0J4J62XP5S2"
@@ -466,6 +466,33 @@ async def test_a_slow_ingest_neither_holds_up_home_assistants_start_nor_outlives
     assert stopped.is_set()
 
 
+async def test_after_a_restart_the_cats_show_their_saved_values_before_the_first_ingest_ends(
+    hass: HomeAssistant,
+    enable_custom_integrations: None,
+    fake_agent: FakeFeeder,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The first ingest after a restart runs in the background and can take minutes. What the
+    store already knows must not wait for it (seen live: the cat sensors were unavailable)."""
+    saved = DeviceIdentitySummary(
+        last_seen_pet="Kitty", last_seen_pet_ts=1_700_000_000, last_detection_thumb=None, cats={}
+    )
+
+    async def _saved(_store: KibbleStore) -> DeviceIdentitySummary:
+        return saved
+
+    async def _never_ends(*_args: Any) -> None:
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(KibbleStore, "async_identity_summary", _saved)
+    monkeypatch.setattr("custom_components.kibble.ingest.Ingestor.async_ingest", _never_ends)
+    entry = _make_entry()
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await _async_wait_until(lambda: entry.runtime_data.data is not None)
+    assert entry.runtime_data.data.identity == saved
+
+
 async def test_ingest_writes_real_store_files(
     hass: HomeAssistant, configured_entry: MockConfigEntry, fake_agent: FakeFeeder
 ) -> None:
@@ -570,7 +597,7 @@ async def test_hopper_food_names_and_mode_are_recorded_per_feed_and_single_mode_
         before=None, after=None, confirmed=True,
     )
     await coordinator.async_request_refresh()
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)
 
     stored = await coordinator.store.async_timeline_page(limit=30, cursor=None)
     [dual_row] = [i for i in stored["items"] if i.get("start") == dual_ts]

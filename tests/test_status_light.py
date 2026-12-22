@@ -179,6 +179,7 @@ def _coordinator_for_fetch(client: AsyncMock) -> KibbleCoordinator:
     hand -- same `object.__new__` approach as `test_stack_select.py`."""
     coord = object.__new__(KibbleCoordinator)
     coord.client = client
+    coord.store = AsyncMock()
     coord.entry = SimpleNamespace(options={})
     coord.data = None
     return coord

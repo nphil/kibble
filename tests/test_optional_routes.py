@@ -39,6 +39,7 @@ def _coordinator_for_fetch(client: AsyncMock) -> KibbleCoordinator:
         async_create_background_task=lambda _hass, coro, _name: coro.close(),
     )
     coord.data = None
+    coord.store = AsyncMock()
     coord.consecutive_failures = 0
     coord.last_error = None
     coord._last_confirmed_stack = None
