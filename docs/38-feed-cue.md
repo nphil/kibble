@@ -114,4 +114,4 @@ talk's state-dependent labels, since this action has no on/off state of its own)
 
 `strings.json`/`translations/en.json`/`icons.json` already carry `button.call_cats`,
 `services.call_cats`, and `exceptions.cue_cooldown` -- landed alongside the feature, unlike
-`37-hopper-full.md`'s buttons, which shipped ahead of their own strings.
+`37-hopper-level.md`'s buttons, which shipped ahead of their own strings.

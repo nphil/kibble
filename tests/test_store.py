@@ -582,7 +582,7 @@ def test_an_open_visit_that_becomes_a_meal_is_stored_as_a_meal(tmp_path: Path) -
 
 
 def _legacy_feeds_db(root: Path) -> None:
-    """A pre-migration `feeds` table (schema version 1, docs/37-hopper-full.md): the five new
+    """A pre-migration `feeds` table (schema version 1, docs/37-hopper-level.md): the five new
     columns and the meta row naming the version do not exist yet."""
     root.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(root / "kibble.db")

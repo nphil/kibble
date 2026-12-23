@@ -691,7 +691,7 @@ class _SyncStore:
             """
         )
         # `feeds` predates `amount1`/`amount2`/`food1`/`food2`/`single` (schema version 1 --
-        # docs/37-hopper-full.md's hopper-modes-and-food-names section): a fresh database gets
+        # docs/37-hopper-level.md's hopper-modes-and-food-names section): a fresh database gets
         # them straight from `CREATE TABLE` above, but an existing one needs each column added
         # in place. `ALTER TABLE ... ADD COLUMN` has no "IF NOT EXISTS" of its own, so `PRAGMA
         # table_info` is the idempotency check. `hopper`, the column these five replace, is
@@ -1601,7 +1601,7 @@ class _SyncStore:
         single: bool | None,
     ) -> None:
         """`amount1`/`amount2`/`food1`/`food2`/`single` are the per-feed facts recorded at
-        ingest (docs/37-hopper-full.md, "historical accuracy"): set once, on this row's first
+        ingest (docs/37-hopper-level.md, "historical accuracy"): set once, on this row's first
         INSERT, from the device record and the coordinator's state at that moment, and never
         touched again on a later re-upsert of the same `uid` -- a divider flip or a food
         rename afterward must not rewrite what already happened. `portions`/`scheduled`/

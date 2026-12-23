@@ -278,7 +278,7 @@ MIN_SURPLUS_STANDARD = 0
 MAX_SURPLUS_STANDARD = 100
 
 # `text.py`'s `KibbleHopperFoodText`: a local, never-written-to-the-feeder label for what is
-# loaded in one hopper. Meaningful only with the divider fitted (docs/37-hopper-full.md);
+# loaded in one hopper. Meaningful only with the divider fitted (docs/37-hopper-level.md);
 # empty means unnamed. Not a device-confirmed limit, just a sane cap for a dashboard label.
 MAX_HOPPER_FOOD_LENGTH = 24
 

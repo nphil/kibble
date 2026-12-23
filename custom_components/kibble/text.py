@@ -135,7 +135,7 @@ class KibbleHopperFoodTextDescription(TextEntityDescription):
     hopper: int
 
 
-# Local-only, never written to the feeder (docs/37-hopper-full.md) -- both stacks apply (no
+# Local-only, never written to the feeder (docs/37-hopper-level.md) -- both stacks apply (no
 # `ENTITY_STACKS` row for either key, so `applies_to` below defaults them to `_BOTH`).
 HOPPER_FOODS: tuple[KibbleHopperFoodTextDescription, ...] = (
     KibbleHopperFoodTextDescription(
@@ -266,7 +266,7 @@ class KibbleHourRangeText(KibbleEntity, TextEntity):
 class KibbleHopperFoodText(KibbleEntity, TextEntity, RestoreEntity):
     """What is loaded in one hopper, as the user typed it -- local only, never sent to the
     feeder, and meaningful only with the divider fitted: two compartments can hold different
-    foods, one shared bin cannot (docs/37-hopper-full.md). Restored across restarts and pushed
+    foods, one shared bin cannot (docs/37-hopper-level.md). Restored across restarts and pushed
     onto the coordinator (`KibbleCoordinator.async_set_hopper_food`) the moment it is known --
     mirrors `switch.py`'s `KibbleHopperDividerSwitch` pushing `single_hopper` the same way --
     so ingest can freeze it onto a feed row the instant that row is first recorded.

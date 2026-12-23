@@ -114,7 +114,7 @@ def _feed_view(coordinator: KibbleCoordinator, feed: dict[str, Any]) -> dict[str
     back to the coordinator's current name for that hopper the same way, when that hopper was
     unnamed at feed time -- naming it later also labels every past feed that never got a name
     of its own, while a row that *did* record one keeps saying exactly that even after a
-    rename, which is what "recorded at ingest" (docs/37-hopper-full.md) actually buys.
+    rename, which is what "recorded at ingest" (docs/37-hopper-level.md) actually buys.
 
     In single mode there is one bin, so `sides` is always empty and `portions` is the whole
     serving. Folding both live fallbacks in here, rather than only in the stored row, is what

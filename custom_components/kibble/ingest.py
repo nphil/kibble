@@ -880,7 +880,7 @@ class Ingestor:
 
         # `amount1`/`amount2`/`food1`/`food2`/`single` are recorded once, at first insert, from
         # the device record and the coordinator's state at this exact moment -- historical
-        # accuracy (docs/37-hopper-full.md): `store.upsert_feed` freezes them and ignores these
+        # accuracy (docs/37-hopper-level.md): `store.upsert_feed` freezes them and ignores these
         # arguments on every later re-upsert of the same `uid`, so a divider flip or a food
         # rename afterward never rewrites what already happened.
         await self._store.async_upsert_feed(

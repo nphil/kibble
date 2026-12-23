@@ -122,7 +122,7 @@ class FakeFeeder:
 
     `stack`: what `GET /mode`'s `running` reports -- "librefeed" (default) or "vendor". Drives
     `stacks.detect_stack`/`applies_to`, so a "vendor" feeder must never create a
-    LibreFeed-only entity (`docs/37-hopper-full.md`'s hopper buttons/sensors, among others).
+    LibreFeed-only entity (`docs/37-hopper-level.md`'s hopper buttons/sensors, among others).
     """
 
     def __init__(self, *, stack: str = "librefeed") -> None:
@@ -337,7 +337,7 @@ def fake_agent(monkeypatch: pytest.MonkeyPatch, feeder: FakeFeeder) -> FakeFeede
 @pytest.fixture
 def vendor_fake_agent(monkeypatch: pytest.MonkeyPatch, hass: HomeAssistant) -> FakeFeeder:
     """Same canned data as `fake_agent`, but `GET /mode` reports the vendor stack -- proves
-    LibreFeed-only entities (docs/37-hopper-full.md's hopper buttons/sensors, among others)
+    LibreFeed-only entities (docs/37-hopper-level.md's hopper buttons/sensors, among others)
     stay off a feeder that cannot actually serve `POST /hopper/level`/`hopper_fill`."""
     vendor_feeder = FakeFeeder(stack="vendor")
     _install_fake_agent(monkeypatch, vendor_feeder)
@@ -513,7 +513,7 @@ async def test_ingest_writes_real_store_files(
     }
 
 
-# --- hopper buttons/sensors (docs/37-hopper-full.md) ---------------------------------------
+# --- hopper buttons/sensors (docs/37-hopper-level.md) ---------------------------------------
 
 
 async def test_hopper_entities_created_and_level_reports_write_through(
@@ -592,7 +592,7 @@ async def test_hopper_food_names_and_mode_are_recorded_per_feed_and_single_mode_
 ) -> None:
     """Naming both hoppers (`text.py`'s local `KibbleHopperFoodText`) records into the
     coordinator immediately; a feed ingested while still in the default dual mode freezes its
-    own amounts/food names/mode onto the `feeds` row (docs/37-hopper-full.md's "historical
+    own amounts/food names/mode onto the `feeds` row (docs/37-hopper-level.md's "historical
     accuracy"), and the timeline's `feed.sides` reflects exactly that split. Flipping the
     divider afterward never rewrites that already-recorded row, and reroutes a `hopper="both"`
     feed onto dispenser 1 alone at the full amount."""
@@ -660,8 +660,8 @@ async def test_hopper_food_names_and_mode_are_recorded_per_feed_and_single_mode_
 async def test_hopper_entities_absent_on_vendor_stack(
     hass: HomeAssistant, enable_custom_integrations: None, vendor_fake_agent: FakeFeeder
 ) -> None:
-    """kibbled (the vendor stack) has no `/hopper/full` route or `hopper_full_*` `/state`
-    fields (docs/37-hopper-full.md) -- stacks.py's `ENTITY_STACKS` gates the three hopper
+    """kibbled (the vendor stack) has no `/hopper/level` route or `hopper_fill` `/state`
+    field (docs/37-hopper-level.md) -- stacks.py's `ENTITY_STACKS` gates the three hopper
     buttons and two hopper-remaining sensors `_LIBREFEED_ONLY` specifically so they are never
     created there. Regression coverage for sensor.py's `async_setup_entry`: its
     `HOPPER_REMAINING_SENSORS` extend once built the entities unconditionally, skipping the

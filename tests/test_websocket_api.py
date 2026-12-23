@@ -185,7 +185,7 @@ def test_ws_timeline_schema_rejects_limit_outside_1_to_100(limit: int) -> None:
         ws_timeline._ws_schema({"id": 1, "type": "kibble/timeline", "entry_id": "e1", "limit": limit})
 
 
-# --- _feed_view / _render_feeds (per-hopper feed rendering, docs/37-hopper-full.md) --------
+# --- _feed_view / _render_feeds (per-hopper feed rendering, docs/37-hopper-level.md) --------
 
 
 def _stored_feed(**overrides) -> dict:
