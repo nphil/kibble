@@ -160,7 +160,7 @@ FOUNTAIN_BUTTONS: tuple[KibbleFountainButtonDescription, ...] = (
         entity_category=EntityCategory.CONFIG,
         entity_registry_enabled_default=False,
     ),
-    # The two water-ledger buttons below are deliberately enabled by default (nphil asked):
+    # The two water-ledger buttons below are deliberately enabled by default (Nphil asked):
     # topping the tank up through the lid never trips the low float, so the fountain
     # can only learn it from this tap.
     KibbleFountainButtonDescription(

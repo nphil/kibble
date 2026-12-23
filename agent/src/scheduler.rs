@@ -93,7 +93,7 @@ pub fn enabled() -> bool {
 }
 
 /// How late a missed fire may still be caught up (STUDY-schedule-encoding.md §11.1 item 1:
-/// "recommend a few hours" -- a product decision for nphil, not load-bearing to correctness; only
+/// "recommend a few hours" -- a product decision for Nphil, not load-bearing to correctness; only
 /// the *existence* of a bound is). Tune freely; nothing else in this module assumes this value.
 pub const GRACE_WINDOW_SECS: i64 = 2 * 60 * 60;
 

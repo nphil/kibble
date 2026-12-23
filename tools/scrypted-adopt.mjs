@@ -1,4 +1,4 @@
-// Adopt the Kibble feeder into Scrypted as an RTSP camera and enable the same mixins nphil's
+// Adopt the Kibble feeder into Scrypted as an RTSP camera and enable the same mixins Nphil's
 // other cameras use (Rebroadcast/prebuffer, Snapshot, HomeKit as a standalone accessory).
 //
 // Run on the Scrypted host; credentials come from the environment, never from this file:
@@ -54,7 +54,7 @@ for (const name of WANT_MIXINS) {
 }
 await cam.setMixins([...have]);
 
-// HomeKit: standalone accessory, as nphil's other cameras are configured.
+// HomeKit: standalone accessory, as Nphil's other cameras are configured.
 await new Promise((r) => setTimeout(r, 3000)); // let mixins attach before touching their settings
 try { await cam.putSetting("homekit:standalone", "true"); } catch (e) { console.log("homekit:standalone not settable yet:", e.message); }
 

@@ -1,7 +1,7 @@
 """`learning.py`: the one background job that brings the recognition models up to date after
 people label things (docs/36-ai-pipeline.md, "Learning").
 
-What is pinned here is what nphil would notice, not the plumbing:
+What is pinned here is what Nphil would notice, not the plumbing:
 
 - Labelling never waits for learning. Twenty quick answers cost ONE pass; an answer saved while a
   pass runs is acknowledged at once and earns exactly one follow-up; saying the same thing twice

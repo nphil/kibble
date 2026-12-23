@@ -2,7 +2,7 @@
 # /opt/app_init.sh - Kibble boot hook. Stock init runs first, unconditionally.
 # Recovery: telnet in (S50telnet starts independently, earlier) and rm this file.
 #
-# Logging policy (nphil, 2026-09-15): NOTHING is logged to the feeder's own flash.
+# Logging policy (Nphil, 2026-09-15): NOTHING is logged to the feeder's own flash.
 # /opt is UBIFS on raw NAND with finite erase cycles, so:
 #   - kibbled's own stdout/stderr -> /tmp/kibbled.log (tmpfs, volatile, free)
 #   - one start line and one exit line per run -> remote syslog on the Unraid box

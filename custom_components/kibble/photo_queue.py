@@ -1,4 +1,4 @@
-"""The photo review queue: which few photos nphil is asked about, and in what order.
+"""The photo review queue: which few photos Nphil is asked about, and in what order.
 
 The review screen asks about ONE photo (one crop) at a time, never a visit as a bundle. A visit (a
 top-level `events` row plus the per-cat parts it may have been split into) owns a handful of

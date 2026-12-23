@@ -1,5 +1,5 @@
 """Direct regression test for `stacks.py`: the single table every platform's `async_setup_entry`
-consults to decide which entities exist on which feeder userland (nphil: "ensure that all the
+consults to decide which entities exist on which feeder userland (Nphil: "ensure that all the
 exposed entities/devices/whatever features are only relevant to LibreFeed when I'm using
 LibreFeed stack").
 

@@ -200,11 +200,11 @@ _ENABLED_BY_DEFAULT_EXCEPTIONS = {
     "select.fountain_flush_intensity (KibbleFountainFlushIntensitySelect)": "automatic care value shown in the card; enabled on purpose",
     "button.fountain_clear_alerts": "the one-tap way to dismiss a fountain alert; shown in the card's alert banner",
     "button.fountain_reset_water_calibration": (
-        "nphil explicitly asked for the water-level calibration reset to be visible by "
+        "Nphil explicitly asked for the water-level calibration reset to be visible by "
         "default; documented in button.py's FOUNTAIN_BUTTONS comment"
     ),
     "select.wifi (KibbleWifiSelect)": (
-        "nphil asked for the Wi-Fi network picker to stay visible, in the Configuration card "
+        "Nphil asked for the Wi-Fi network picker to stay visible, in the Configuration card "
         "(a set-once setting, not a control); documented in select.py's KibbleWifiSelect"
     ),
     "sensor.bowl_fill_calibration_hopper_1": (

@@ -1,9 +1,9 @@
 """The feeder's white status LED -- exactly one entity for it, though the wire has two
 overlapping sources (this used to also be a `switch.py` entity, `light`, driving the exact
-same physical LED through a strict subset of what this entity already does -- nphil's own
+same physical LED through a strict subset of what this entity already does -- Nphil's own
 report, "a status LED and a Status light entity ... its not clear what the difference is",
 is exactly the confusion that duplicate caused) and, on the LibreFeed route, two independent
-channels expressed as the effect list rather than a second entity (nphil,
+channels expressed as the effect list rather than a second entity (Nphil,
 again: "maybe we could just select the color within the light entity instead of exposing a
 separate green LED?"). `camera`, `/led`'s third field, is a different physical LED with a
 privacy meaning and keeps its own entity (`select.KibbleCameraIndicatorSelect`)."""
@@ -45,7 +45,7 @@ PARALLEL_UPDATES = 0
 # This used to be modelled as `ColorMode.RGB` with a quantiser mapping any requested colour to
 # the nearest achievable pair. The quantiser was honest, but the entity was not: HA renders a
 # full colour wheel for `ColorMode.RGB`, so the UI offered purple on a green-and-white LED and
-# silently did something else (nphil, 2026-09-19). An interface must not invite an action the
+# silently did something else (Nphil, 2026-09-19). An interface must not invite an action the
 # device cannot take -- so colour is gone, and the achievable combinations are the effect list.
 _EFFECT_AUTO = "auto"
 

@@ -738,7 +738,7 @@ fn all_sample_embeddings() -> Vec<(String, [f32; embed::EMBED_DIM])> {
 /// Applies [`catid::derive_threshold`]'s result to `classifier.t_accept` when there is enough
 /// data to measure one; otherwise leaves the existing threshold (starting from
 /// [`catid::DEFAULT_T_ACCEPT`] until enough data exists) untouched and logs why, rather than
-/// guessing. `docs/27-cat-id.md` documents this behaviour for nphil.
+/// guessing. `docs/27-cat-id.md` documents this behaviour for Nphil.
 fn apply_threshold(classifier: &mut Classifier, samples: &[(String, [f32; embed::EMBED_DIM])]) {
     match catid::derive_threshold(samples) {
         Ok(report) => classifier.t_accept = report.accept,

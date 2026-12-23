@@ -1,6 +1,6 @@
 """The feeder's camera, as an entity on the Kibble device.
 
-Design rule (nphil): **the feeder serves its video to exactly one consumer — Scrypted.** Everything
+Design rule (Nphil): **the feeder serves its video to exactly one consumer — Scrypted.** Everything
 else, this entity included, consumes Scrypted's rebroadcast of it. The device's encoder runs
 regardless of viewers, so a second direct session would buy nothing and cost the SoC a thread and
 a TCP writer it does not have to spare. Scrypted's prebuffer is the fan-out point.

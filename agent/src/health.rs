@@ -12,7 +12,7 @@ use std::fs;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 // Both paths are tmpfs, deliberately: nothing about restart bookkeeping is written to the
-// feeder's flash (nphil, 2026-09-15). `/opt` is UBIFS on raw NAND with finite erase cycles, and a
+// feeder's flash (Nphil, 2026-09-15). `/opt` is UBIFS on raw NAND with finite erase cycles, and a
 // counter rewritten on every process start is exactly the kind of small, frequent write that
 // wears it. The cost is that the count resets on reboot -- which is fine, because the question it
 // answers is "is kibbled crash-looping *right now*", and the durable history lives in remote

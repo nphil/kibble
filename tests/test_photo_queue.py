@@ -1,4 +1,4 @@
-"""`photo_queue.py`: which photos nphil is asked about, one at a time, and in what order.
+"""`photo_queue.py`: which photos Nphil is asked about, one at a time, and in what order.
 
 Two halves, both pinned on observable behaviour rather than plumbing:
 

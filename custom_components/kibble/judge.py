@@ -23,7 +23,7 @@ deferral plumbing (`VisionJudge._call_model_when_free`):
 
 Neither job is ever urgent: `_call_model_when_free` checks llama-swap's own `GET /running`
 before every request and defers (10, then 30, then 60 minutes) while the judge model is unloaded
-and an on-demand model (non-zero ttl -- nphil's own manually-loaded heavy model) is running,
+and an on-demand model (non-zero ttl -- Nphil's own manually-loaded heavy model) is running,
 since llama-swap's groups are exclusive and a request for the judge model would evict it
 mid-conversation.
 Exhausting every deferral leaves the event unjudged, the same outcome as the judge being
@@ -164,7 +164,7 @@ ELIGIBLE_KINDS = ("eat", "visit")
 ELIGIBLE_LOOKBACK_S = 48 * 3600
 BACKFILL_LIMIT = 100
 
-# Deferral schedule while one of nphil's on-demand llama-swap models is loaded (see
+# Deferral schedule while one of Nphil's on-demand llama-swap models is loaded (see
 # `VisionJudge._big_model_is_loaded`): 10, then 30, then 60 minutes. Exhausting all three leaves
 # the event unjudged -- the judge is never urgent enough to bump a person mid-conversation.
 BUSY_RETRY_DELAYS_S: tuple[float, ...] = (600.0, 1800.0, 3600.0)
@@ -632,7 +632,7 @@ class VisionJudge:
 
     async def _call_model_when_free(self, payload: dict[str, Any]) -> Any | None:
         """Checks llama-swap's own `GET /running` before every request and defers
-        (`BUSY_RETRY_DELAYS_S`: 10, 30, 60 minutes) rather than evict an on-demand model nphil
+        (`BUSY_RETRY_DELAYS_S`: 10, 30, 60 minutes) rather than evict an on-demand model Nphil
         loaded by hand. Exhausting every deferral leaves the event unjudged: the same outcome as
         `_call_model` itself giving up, and logged the same quiet way. Never holds
         `_call_model`'s own concurrency semaphore while waiting -- a deferral is not network

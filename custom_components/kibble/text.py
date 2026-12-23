@@ -7,7 +7,7 @@ module's docstring for what replaced them and why. Home Assistant has no native 
 entity type, so a single `text` entity with a validated `"HH:MM-HH:MM"` pattern is the honest
 one-control replacement: editable as one field, and the only shape that lets a user set both
 ends in one write instead of two number entities that can independently drift out of sync
-with each other between writes (nphil: "Can we consolidate the 'detection hours end' and
+with each other between writes (Nphil: "Can we consolidate the 'detection hours end' and
 detection hours start to one entity called detection hours and I just select the range for
 detection? Same for all the other entities with a start and end").
 

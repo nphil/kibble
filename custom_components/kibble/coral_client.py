@@ -1,4 +1,4 @@
-"""Async client for CoralHub (docs/41-coral-recognition.md), nphil's Google Coral Edge TPU
+"""Async client for CoralHub (docs/41-coral-recognition.md), Nphil's Google Coral Edge TPU
 inference server on Unraid. Every call identifies itself with `X-Client: kibble` plus a bearer
 token (CoralHub's own named-token feature, `app.client_identity`/`app.security`), so Kibble
 shows up as its own named caller on CoralHub's Live activity dashboard rather than an anonymous

@@ -236,7 +236,7 @@ def test_config_fallback_reflects_is_on_and_offers_no_colour_or_effects_when_led
 
 
 def test_led_route_offers_effects_but_never_a_colour_picker() -> None:
-    """nphil, 2026-09-19: the entity advertised `ColorMode.RGB`, so HA drew a full colour wheel
+    """Nphil, 2026-09-19: the entity advertised `ColorMode.RGB`, so HA drew a full colour wheel
     for an LED with exactly two channels -- an interface inviting an action the device cannot
     take. On/off plus the real combinations, on both stacks, forever."""
     from homeassistant.components.light import ColorMode, LightEntityFeature
