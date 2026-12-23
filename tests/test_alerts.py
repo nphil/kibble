@@ -14,7 +14,10 @@ from kibble.alerts import (
     ALERT_FALLBACK_MODE,
     ALERT_MEAL_MISSED,
     ALERT_MEAL_SHORT,
+    FOOD_LOW,
+    FOOD_OUT,
     AlertState,
+    HopperFood,
     MealEntry,
     MealFeed,
     MealSchedule,
@@ -22,6 +25,7 @@ from kibble.alerts import (
     clock_label,
     evaluate,
     evaluate_meals,
+    food_notice,
     latest_due,
     portions_text,
 )
@@ -261,10 +265,40 @@ def test_alert_state_survives_a_json_round_trip() -> None:
     state = AlertState(
         seen_librefeed=True, fallback_since=5, ack_utc=9, notified=["a", "b"],
         schedule=MealSchedule((meal(skipping_utc=(3,)),), last_modified=7, skips=(("m1", 4),)),
+        food={"2": (1798003320, FOOD_LOW)},
     )
     assert AlertState.from_json(state.to_json()) == state
     assert AlertState.from_json(None) == AlertState()
     assert AlertState.from_json({"schedule": {"entries": "junk"}}).schedule is None
+
+
+# --- food running out ------------------------------------------------------------------------------
+
+
+def kibble(remaining: int, *, filled: int = 125, per_day: int = 4) -> HopperFood:
+    return HopperFood("Kibble", filled=filled, remaining=remaining, capacity=125, per_day=per_day)
+
+
+def test_food_is_low_five_days_of_meals_before_it_runs_out() -> None:
+    assert food_notice(kibble(21)) is None
+    assert food_notice(kibble(20)) == (FOOD_LOW, "Kibble runs out in about 5 days (20 portions left).")
+    assert food_notice(kibble(7)) == (FOOD_LOW, "Kibble runs out in about 1 day (7 portions left).")
+    assert food_notice(kibble(1)) == (FOOD_LOW, "Kibble runs out within a day (1 portion left).")
+    assert food_notice(kibble(0)) == (
+        FOOD_OUT, "Kibble has probably run out. Refill it, then set its level on the feeder card."
+    )
+
+
+def test_a_hopper_with_no_scheduled_meals_is_low_at_a_tenth() -> None:
+    assert food_notice(kibble(13, per_day=0)) is None
+    assert food_notice(kibble(12, per_day=0)) == (FOOD_LOW, "Kibble is running low (12 portions left).")
+
+
+def test_whoever_reported_a_low_or_empty_hopper_is_not_told_it_is_low() -> None:
+    assert food_notice(kibble(20, filled=20)) is None
+    assert food_notice(kibble(0, filled=0)) is None
+    # ...but the last few portions running out is news.
+    assert food_notice(kibble(0, filled=20))[0] == FOOD_OUT
 
 
 # --- the words -------------------------------------------------------------------------------------

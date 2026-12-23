@@ -1024,7 +1024,8 @@
           "coralhub_url": "CoralHub server (optional)",
           "coralhub_token": "CoralHub API token",
           "splash_notify": "Phone notice when a cat plays in the fountain (fountain only)",
-          "notify_service": "Notify service for that notice"
+          "low_food_notify": "Phone notice when a hopper is about to run out (feeder only)",
+          "notify_service": "Notify service for these notices"
         }
       }
     },

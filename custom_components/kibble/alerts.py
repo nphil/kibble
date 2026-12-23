@@ -27,6 +27,13 @@ used (`AlertState.schedule`), and a feed row alone confirms a meal, manual or no
 
 Everything here works from what was last known: with the feeder unreachable at meal time the
 meal still raises `meal_missed` ten minutes after it was due.
+
+## Food running out
+
+Not a problem but a heads-up, so it goes to the phone and leaves the Problem sensor alone
+(`food_notice`). The feeder counts portions from the level a person last reported
+(docs/37-hopper-level.md); one report earns at most one "runs out in about N days" and one "has
+probably run out".
 """
 
 from __future__ import annotations
@@ -46,6 +53,7 @@ GRACE_S = 7200  # the feeder scheduler's own window for a late dispense
 EARLY_S = 120  # clock slack before the due time that still counts as this meal
 SWITCH_REBOOT_S = 300  # LibreFeed may still answer this long after a switch to the vendor software
 SKIP_MATCH_S = 90  # a skip's recorded due time may differ from ours by this much
+FOOD_LOW_DAYS = 5  # days of scheduled meals left when the phone hears about it: time to buy more
 _SKIP_OUTCOMES = frozenset({"skipped", "skipped_surplus"})
 NOTIFIED_KEEP = 24
 
@@ -172,6 +180,41 @@ class MealProblem:
         return portions_text(self.amount_l, self.amount_r)
 
 
+@dataclass(frozen=True, slots=True)
+class HopperFood:
+    """One hopper's count, as `food_notice` judges it."""
+
+    name: str
+    filled: int  # portions in it when a person last reported its level
+    remaining: int
+    capacity: int
+    per_day: int  # scheduled portions a day out of this hopper
+
+
+FOOD_LOW, FOOD_OUT = 1, 2
+
+
+def food_notice(food: HopperFood) -> tuple[int, str] | None:
+    """The phone notice this hopper has earned, `(FOOD_LOW | FOOD_OUT, text)`, or `None`.
+
+    Low is `FOOD_LOW_DAYS` of scheduled meals, or a tenth of the hopper when that is more (or
+    nothing is scheduled out of it). Whoever reported a level that was already that low, or
+    empty, knows."""
+    if food.filled == 0:
+        return None
+    if food.remaining == 0:
+        return FOOD_OUT, f"{food.name} has probably run out. Refill it, then set its level on the feeder card."
+    threshold = max(FOOD_LOW_DAYS * food.per_day, food.capacity // 10)
+    if food.remaining > threshold or food.filled <= threshold:
+        return None
+    left = f"({food.remaining} portion{'' if food.remaining == 1 else 's'} left)"
+    if not food.per_day:
+        return FOOD_LOW, f"{food.name} is running low {left}."
+    days = food.remaining // food.per_day
+    when = "within a day" if days < 1 else f"in about {days} day{'' if days == 1 else 's'}"
+    return FOOD_LOW, f"{food.name} runs out {when} {left}."
+
+
 @dataclass(slots=True)
 class AlertState:
     """The little that must survive a restart or a stack-change reload (persisted in the store's
@@ -190,6 +233,9 @@ class AlertState:
     notified: list[str] = field(default_factory=list)
     #: The last LibreFeed schedule seen.
     schedule: MealSchedule | None = None
+    #: Per hopper ("1"/"2"), the level report last told about on the phone and how far that got:
+    #: `(filled_at, FOOD_LOW | FOOD_OUT)`.
+    food: dict[str, tuple[int, int]] = field(default_factory=dict)
 
     def to_json(self) -> dict[str, Any]:
         return {
@@ -197,6 +243,7 @@ class AlertState:
             "chosen": self.vendor_chosen_at,
             "notified": self.notified[-NOTIFIED_KEEP:],
             "schedule": self.schedule.to_json() if self.schedule else None,
+            "food": {hopper: list(told) for hopper, told in self.food.items()},
         }
 
     @classmethod
@@ -210,6 +257,7 @@ class AlertState:
             vendor_chosen_at=int(data.get("chosen") or 0),
             notified=[str(k) for k in data.get("notified") or ()][-NOTIFIED_KEEP:],
             schedule=MealSchedule.from_json(data.get("schedule")),
+            food={str(k): (int(v[0]), int(v[1])) for k, v in (data.get("food") or {}).items()},
         )
 
 

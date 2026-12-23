@@ -96,5 +96,6 @@ The firmware recognises play from the tray level (`librefeed/boards/petkit-evers
   after 30 min with no play visit, so the next splash after that notifies again. The notice waits
   20 s for the identity engine, is skipped for a visit older than 10 min (restarts) and if the
   service does not exist. Options (fountain entry, Settings > Devices > Configure): `splash_notify`
-  (default on) and `notify_service` (default `notify.mobile_app_my_phone`); both are read when
+  (default on) and `notify_service` (default `notify.mobile_app_my_phone`, also used by the feeder's
+  low-food notice, [44-feeder-alerts.md](44-feeder-alerts.md); each entry has its own); both are read when
   sending, so no reload is needed.

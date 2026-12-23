@@ -65,10 +65,13 @@ CONF_CORALHUB_URL = "coralhub_url"
 # token configured (an open-on-the-LAN server, `app.security.require_token`'s own "no tokens
 # configured, no gate" contract) or when Coral is entirely unconfigured.
 CONF_CORALHUB_TOKEN = "coralhub_token"
-# One phone notice per splash session ("Pancake is playing in the fountain water", `splash.py`):
-# on by default; `notify_service` is the `notify.*` service it goes to.
+# Phone notices, each on by default: one per splash session ("Pancake is playing in the fountain
+# water", `splash.py`), and one when a feeder hopper is about to run out (`alerts.py`).
+# `notify_service` is the `notify.*` service they go to (`phone_notice.py`).
 CONF_SPLASH_NOTIFY = "splash_notify"
 DEFAULT_SPLASH_NOTIFY = True
+CONF_LOW_FOOD_NOTIFY = "low_food_notify"
+DEFAULT_LOW_FOOD_NOTIFY = True
 CONF_NOTIFY_SERVICE = "notify_service"
 DEFAULT_NOTIFY_SERVICE = "notify.mobile_app_my_phone"
 

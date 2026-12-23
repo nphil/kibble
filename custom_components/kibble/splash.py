@@ -20,12 +20,8 @@ import time
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
-from .const import (
-    CONF_NOTIFY_SERVICE,
-    CONF_SPLASH_NOTIFY,
-    DEFAULT_NOTIFY_SERVICE,
-    DEFAULT_SPLASH_NOTIFY,
-)
+from .const import CONF_SPLASH_NOTIFY, DEFAULT_SPLASH_NOTIFY
+from .phone_notice import async_send_phone_notice, notify_service
 
 if TYPE_CHECKING:
     from homeassistant.config_entries import ConfigEntry
@@ -115,20 +111,15 @@ class SplashNotifier:
         """Send the notice for the visit now; True if the notify service was called."""
         if not self.enabled:
             return False
-        service = (self._entry.options.get(CONF_NOTIFY_SERVICE) or DEFAULT_NOTIFY_SERVICE).strip()
-        domain, _, name = service.partition(".")
-        if not name or not self._hass.services.has_service(domain, name):
-            _LOGGER.warning("Splash notice not sent: no service %s", service)
-            return False
         try:
             names = await self._store.async_event_cat_names(event_uid)
         except Exception:  # noqa: BLE001 -- a lookup failure must not lose the notice
             _LOGGER.exception("Could not look up the cat for splash visit %s", event_uid)
             names = []
-        await self._hass.services.async_call(
-            domain, name, {"title": "Fountain", "message": message_for(names)}, blocking=False
-        )
-        return True
+        sent = await async_send_phone_notice(self._hass, self._entry, "Fountain", message_for(names))
+        if not sent:
+            _LOGGER.warning("Splash notice not sent: no service %s", notify_service(self._entry))
+        return sent
 
     def cancel(self) -> None:
         """Drop notices still waiting for the name delay (the entry is unloading)."""

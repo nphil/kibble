@@ -1,5 +1,6 @@
 """Runs the alert rules (`alerts.py`) for one config entry and turns the answer into what the user
-sees: the `Problem` binary sensor, a Repairs issue and one persistent notification per episode.
+sees: the `Problem` binary sensor, a Repairs issue and one persistent notification per episode, and
+a phone notice when a hopper is about to run out.
 
 It re-evaluates after every poll/push frame (`request_evaluate`) and on a 60 s timer -- the timer
 is what raises "meal not dispensed" ten minutes after a meal was due while the feeder is
@@ -29,14 +30,24 @@ from .alerts import (
     GRACE_S,
     AlertSnapshot,
     AlertState,
+    HopperFood,
     MealFeed,
     MealProblem,
     NOTIFIED_KEEP,
     MealSchedule,
     alert_message,
     evaluate,
+    food_notice,
 )
-from .const import DOMAIN, ISSUE_FALLBACK_MODE, ISSUE_MEAL_MISSED, ISSUE_MEAL_SHORT
+from .const import (
+    CONF_LOW_FOOD_NOTIFY,
+    DEFAULT_LOW_FOOD_NOTIFY,
+    DOMAIN,
+    ISSUE_FALLBACK_MODE,
+    ISSUE_MEAL_MISSED,
+    ISSUE_MEAL_SHORT,
+)
+from .phone_notice import async_send_phone_notice, notify_service
 
 if TYPE_CHECKING:
     from .coordinator import KibbleCoordinator
@@ -74,6 +85,7 @@ class AlertManager:
         self._again = False
         self._raised: dict[str, str] = {}  # alert code -> episode key of its open issue
         self._saved: dict[str, Any] | None = None
+        self._unsent_logged = False
 
     # --- lifecycle ---------------------------------------------------------------------------
 
@@ -151,6 +163,8 @@ class AlertManager:
             tz=dt_util.get_default_time_zone(),
         )
         self._reconcile(snapshot)
+        if data is not None:
+            await self._notify_food(data.state, live or self.state.schedule)
         await self._persist()
         if snapshot != self.snapshot:
             self.snapshot = snapshot
@@ -174,6 +188,48 @@ class AlertManager:
         if current != self._saved:
             await self._coordinator.store.async_set_alert_state(current)
             self._saved = current
+
+    # --- food running out ------------------------------------------------------------------------
+
+    async def _notify_food(self, state: Any, schedule: MealSchedule | None) -> None:
+        """Tells the phone, once per level report and stage, that a hopper is running out. One
+        that could not be sent (the notify service may start after us) is tried again on the next
+        evaluation.
+
+        Not before start-up is through: the food names and the divider are restored by entities
+        that the first poll creates."""
+        coordinator = self._coordinator
+        if not coordinator.entry.options.get(CONF_LOW_FOOD_NOTIFY, DEFAULT_LOW_FOOD_NOTIFY):
+            return
+        if coordinator.startup_task is None or not coordinator.startup_task.done():
+            return
+        meals = schedule.entries if schedule else ()
+        per_day = (sum(m.amount_l for m in meals), sum(m.amount_r for m in meals))
+        # With the divider out there is one bin, and hopper 1 counts it.
+        hoppers = (1,) if coordinator.single_hopper else (1, 2)
+        for n in hoppers:
+            fill = state.hopper_fill[n - 1]
+            if fill is None:
+                continue
+            food = HopperFood(
+                name="Food" if coordinator.single_hopper else coordinator.hopper_food(n) or f"Hopper {n}",
+                filled=round(fill.capacity * fill.percent / 100),
+                remaining=fill.remaining,
+                capacity=fill.capacity,
+                per_day=sum(per_day) if coordinator.single_hopper else per_day[n - 1],
+            )
+            notice = food_notice(food)
+            told_at, told_stage = self.state.food.get(str(n), (0, 0))
+            if notice is None or (told_at == fill.at and told_stage >= notice[0]):
+                continue
+            stage, message = notice
+            if await async_send_phone_notice(self._hass, coordinator.entry, self._device_name(), message):
+                self.state.food[str(n)] = (fill.at, stage)
+            elif not self._unsent_logged:
+                self._unsent_logged = True
+                _LOGGER.warning(
+                    "Low food notice waiting: no service %s", notify_service(coordinator.entry)
+                )
 
     # --- Repairs and notifications ---------------------------------------------------------------
 

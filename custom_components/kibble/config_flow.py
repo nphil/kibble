@@ -26,6 +26,7 @@ from .const import (
     CONF_HOST,
     CONF_NAME,
     CONF_PORT,
+    CONF_LOW_FOOD_NOTIFY,
     CONF_NOTIFY_SERVICE,
     CONF_SPLASH_NOTIFY,
     CONF_STREAM_URL,
@@ -36,6 +37,7 @@ from .const import (
     CONF_VISION_JUDGE_URL,
     DEFAULT_FEEDER_NAME,
     DEFAULT_FOUNTAIN_NAME,
+    DEFAULT_LOW_FOOD_NOTIFY,
     DEFAULT_NOTIFY_SERVICE,
     DEFAULT_SPLASH_NOTIFY,
     DEFAULT_PORT,
@@ -145,8 +147,10 @@ class KibbleOptionsFlow(OptionsFlowWithReload):
     way (trailing slash removed). `vision_judge_model`: the model alias to request; defaults to
     `qwen3-vl-4b`, the bake-off's own persistent llama-swap model id.
 
-    `splash_notify` (default on) and `notify_service`: one phone notice per splash session on a
-    fountain entry, sent to that `notify.*` service (`splash.py`, docs/43-fountain-automation.md).
+    `splash_notify` and `low_food_notify` (both on by default) and `notify_service`: a phone notice
+    per splash session on a fountain entry (`splash.py`, docs/43-fountain-automation.md) and when a
+    hopper is about to run out on a feeder entry (docs/44-feeder-alerts.md), sent to that
+    `notify.*` service.
     """
 
     async def async_step_init(
@@ -164,6 +168,7 @@ class KibbleOptionsFlow(OptionsFlowWithReload):
             coralhub_url = (user_input.get(CONF_CORALHUB_URL) or "").strip().rstrip("/")
             coralhub_token = (user_input.get(CONF_CORALHUB_TOKEN) or "").strip()
             splash_notify = bool(user_input.get(CONF_SPLASH_NOTIFY, DEFAULT_SPLASH_NOTIFY))
+            low_food_notify = bool(user_input.get(CONF_LOW_FOOD_NOTIFY, DEFAULT_LOW_FOOD_NOTIFY))
             notify_service = (user_input.get(CONF_NOTIFY_SERVICE) or "").strip() or DEFAULT_NOTIFY_SERVICE
             try:
                 retention_days = int(user_input.get(CONF_RETENTION_DAYS, DEFAULT_RETENTION_DAYS))
@@ -190,7 +195,7 @@ class KibbleOptionsFlow(OptionsFlowWithReload):
                     data_schema=self._schema(
                         url, stream_entity, address, enable_schedule_writes, retention_days,
                         clips_url, scrypted_device_id, judge_url, judge_model, coralhub_url, coralhub_token,
-                        splash_notify, notify_service,
+                        splash_notify, low_food_notify, notify_service,
                     ),
                     errors=errors,
                 )
@@ -208,6 +213,7 @@ class KibbleOptionsFlow(OptionsFlowWithReload):
                     CONF_CORALHUB_URL: coralhub_url,
                     CONF_CORALHUB_TOKEN: coralhub_token,
                     CONF_SPLASH_NOTIFY: splash_notify,
+                    CONF_LOW_FOOD_NOTIFY: low_food_notify,
                     CONF_NOTIFY_SERVICE: notify_service,
                 }
             )
@@ -227,6 +233,7 @@ class KibbleOptionsFlow(OptionsFlowWithReload):
                 options.get(CONF_CORALHUB_URL, ""),
                 options.get(CONF_CORALHUB_TOKEN, ""),
                 options.get(CONF_SPLASH_NOTIFY, DEFAULT_SPLASH_NOTIFY),
+                options.get(CONF_LOW_FOOD_NOTIFY, DEFAULT_LOW_FOOD_NOTIFY),
                 options.get(CONF_NOTIFY_SERVICE, DEFAULT_NOTIFY_SERVICE),
             ),
         )
@@ -245,6 +252,7 @@ class KibbleOptionsFlow(OptionsFlowWithReload):
         coralhub_url: str,
         coralhub_token: str,
         splash_notify: bool = DEFAULT_SPLASH_NOTIFY,
+        low_food_notify: bool = DEFAULT_LOW_FOOD_NOTIFY,
         notify_service: str = DEFAULT_NOTIFY_SERVICE,
     ) -> vol.Schema:
         return vol.Schema(
@@ -275,6 +283,7 @@ class KibbleOptionsFlow(OptionsFlowWithReload):
                     selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)
                 ),
                 vol.Optional(CONF_SPLASH_NOTIFY, default=splash_notify): bool,
+                vol.Optional(CONF_LOW_FOOD_NOTIFY, default=low_food_notify): bool,
                 vol.Optional(CONF_NOTIFY_SERVICE, default=notify_service): str,
             }
         )

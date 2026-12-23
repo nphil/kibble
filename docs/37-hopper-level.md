@@ -82,6 +82,9 @@ trigger -- that event already means the device just opened its BLE pairing windo
 - **Sensors** `hopper_1_level`, `hopper_2_level` and binary sensors `hopper_1_empty`,
   `hopper_2_empty`: `/state`'s `hopper_level` and `hopper_empty`.
 
+- **Phone notice** before a hopper runs out and when the count reaches 0:
+  [44-feeder-alerts.md](44-feeder-alerts.md).
+
 The buttons and the `remaining` sensors are gated `_LIBREFEED_ONLY` in `stacks.py`.
 
 ## Hopper modes and food names

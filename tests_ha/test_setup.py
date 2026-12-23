@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import io
 import time
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, Mock
@@ -39,7 +40,11 @@ from homeassistant.helpers.translation import async_get_translations
 from homeassistant.setup import async_setup_component
 from homeassistant.util import dt as dt_util
 from PIL import Image
-from pytest_homeassistant.common import MockConfigEntry
+from pytest_homeassistant.common import (
+    MockConfigEntry,
+    async_fire_time_changed,
+    async_mock_service,
+)
 
 import custom_components.kibble as kibble_mod
 import custom_components.kibble.coordinator as coordinator_mod
@@ -564,6 +569,34 @@ async def test_hopper_entities_created_and_level_reports_write_through(
             {"device_id": device_id, "hopper": "2", "percent": 101},
             blocking=True,
         )
+
+
+async def test_a_hopper_running_out_reaches_the_phone_once_under_its_food_name(
+    hass: HomeAssistant,
+    configured_entry: MockConfigEntry,
+    fake_agent: FakeFeeder,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A hopper that is low when Home Assistant starts: the notice goes out once start-up is
+    through and says the food's name, which is only restored by then, and the next start does not
+    repeat it (docs/44-feeder-alerts.md)."""
+    phone = async_mock_service(hass, "notify", "mobile_app_my_phone")
+    food_id = er.async_get(hass).async_get_entity_id("text", DOMAIN, f"{SERIAL}_hopper_1_food")
+    await hass.services.async_call(
+        "text", "set_value", {"entity_id": food_id, "value": "Freeze-dried"}, blocking=True
+    )
+    low = fake_agent.state_json()
+    low["hopper_fill"][0] |= {"portions_since": 42, "remaining": 1}
+    monkeypatch.setattr(fake_agent, "state_json", lambda: low)
+
+    for _start in range(2):
+        assert await hass.config_entries.async_reload(configured_entry.entry_id)
+        await hass.async_block_till_done(wait_background_tasks=True)
+        async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=61))
+        await hass.async_block_till_done(wait_background_tasks=True)
+        assert len(phone) == 1
+    assert phone[0].data["title"] == configured_entry.title
+    assert phone[0].data["message"].startswith("Freeze-dried ")
 
 
 async def test_hopper_divider_defaults_to_two_compartments_and_survives_a_reload(

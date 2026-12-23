@@ -1,20 +1,21 @@
 """`AlertManager`: the alert rules wired to the store, Repairs, notifications and the Problem
 sensor -- raise, clear, an unreachable feeder at meal time, "Clear alerts", a restart and the
-deliberate switch to the vendor software."""
+deliberate switch to the vendor software -- and to the phone when a hopper is running out."""
 
 from __future__ import annotations
 
 import asyncio
 from datetime import UTC, datetime
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from kibble import alert_manager
 from kibble.alert_manager import AlertManager
 from kibble.alerts import ALERT_FALLBACK_MODE, ALERT_MEAL_MISSED, ALERT_MEAL_SHORT
-from kibble.api import ScheduleState
+from kibble.api import HopperFill, ScheduleState
 from kibble.binary_sensor import KibbleProblemSensor
+from kibble.const import CONF_LOW_FOOD_NOTIFY, CONF_NOTIFY_SERVICE
 from kibble.stacks import Stack
 
 DUE = int(datetime(2026, 12, 16, 0, 0, tzinfo=UTC).timestamp())
@@ -49,12 +50,19 @@ def _schedule(*, outcome: str | None = None, at_utc: int | None = None, skipping
     return ScheduleState.from_json({"entries": [entry], "last_modified": 100})
 
 
-def _data(stack: Stack | None, schedule: ScheduleState | None = None, *, fountain: bool = False):
+def _fill(remaining: int, *, at: int = 1, percent: int = 100, capacity: int = 125) -> HopperFill:
+    return HopperFill(at, percent, capacity * percent // 100 - remaining, capacity, False, remaining)
+
+
+def _data(
+    stack: Stack | None, schedule: ScheduleState | None = None, *, fountain: bool = False,
+    fills: tuple[HopperFill | None, HopperFill | None] = (None, None),
+):
     return SimpleNamespace(
         detected_stack=stack,
         schedule=schedule or ScheduleState.from_json({"entries": []}),
         feeds=[],
-        state=SimpleNamespace(is_fountain=fountain, raw={}),
+        state=SimpleNamespace(is_fountain=fountain, raw={}, hopper_fill=fills),
     )
 
 
@@ -68,11 +76,18 @@ class _World:
         self.notifications: dict[str, str] = {}
         self.created = Mock()
         self.coordinator = SimpleNamespace(
-            store=self.store, data=None, entry=SimpleNamespace(entry_id="entry1", title="Cat Feeder"),
-            async_update_listeners=Mock(), alerts=None,
+            store=self.store, data=None,
+            entry=SimpleNamespace(entry_id="entry1", title="Cat Feeder", options={}),
+            async_update_listeners=Mock(), alerts=None, single_hopper=False,
+            hopper_food=lambda n: ("Freeze-dried", "Kibble")[n - 1],
+            startup_task=SimpleNamespace(done=lambda: True),
+        )
+        self.notify = SimpleNamespace(
+            has_service=Mock(return_value=True), async_call=AsyncMock()
         )
         self.hass = SimpleNamespace(
-            async_create_background_task=lambda coro, name: asyncio.get_running_loop().create_task(coro)
+            async_create_background_task=lambda coro, name: asyncio.get_running_loop().create_task(coro),
+            services=self.notify,
         )
         monkeypatch.setattr(alert_manager, "time", SimpleNamespace(time=lambda: self.now))
         monkeypatch.setattr(alert_manager, "async_track_time_interval", lambda *a, **k: Mock())
@@ -109,6 +124,15 @@ class _World:
     async def at(self, seconds_after_due: int) -> None:
         self.now = DUE + seconds_after_due
         await self.manager.async_evaluate()
+
+    async def fill(self, *fills: HopperFill | None) -> None:
+        """The feeder reports these counts (2 + 4 portions a day are scheduled), judged now."""
+        self.coordinator.data = _data(Stack.LIBREFEED, _schedule(), fills=fills)
+        await self.manager.async_evaluate()
+
+    def phone(self) -> list[str]:
+        """What the phone was sent, oldest first."""
+        return [call.args[2]["message"] for call in self.notify.async_call.call_args_list]
 
     def sensor(self) -> KibbleProblemSensor:
         sensor = object.__new__(KibbleProblemSensor)
@@ -295,6 +319,76 @@ async def test_the_state_is_only_written_when_it_changes(world: _World) -> None:
     await world.at(20)
     await world.at(30)
     assert world.store.writes == writes
+
+
+LOW = "Kibble runs out in about 5 days (20 portions left)."
+OUT = "Kibble has probably run out. Refill it, then set its level on the feeder card."
+
+
+async def test_the_phone_hears_once_that_food_is_low_and_once_that_it_ran_out(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await world.start()
+    await world.fill(None, _fill(21))
+    assert world.phone() == []
+    await world.fill(None, _fill(20))
+    await world.fill(None, _fill(16))  # the next day: already told
+    assert world.phone() == [LOW]
+    assert world.notify.async_call.call_args.args[:2] == ("notify", "mobile_app_my_phone")
+    assert world.notify.async_call.call_args.args[2]["title"] == "Cat Feeder"
+    assert not world.sensor().is_on  # a heads-up, not a problem
+
+    # Home Assistant restarts: a new manager over the same store does not repeat it.
+    restarted = _World(monkeypatch, world.store)
+    await restarted.start()
+    await restarted.fill(None, _fill(16))
+    assert restarted.phone() == []
+    await restarted.fill(None, _fill(0))
+    await restarted.fill(None, _fill(0))
+    assert restarted.phone() == [OUT]
+
+    # Refilled: a new report starts over.
+    await restarted.fill(None, _fill(125, at=2))
+    assert restarted.phone() == [OUT]
+    await restarted.fill(None, _fill(20, at=2))
+    assert restarted.phone() == [OUT, LOW]
+
+
+async def test_both_hoppers_are_told_apart(world: _World) -> None:
+    await world.start()
+    await world.fill(_fill(10, capacity=85), _fill(20))
+    assert world.phone() == ["Freeze-dried runs out in about 5 days (10 portions left).", LOW]
+
+
+async def test_with_the_divider_out_the_one_bin_is_judged_by_everything_scheduled(world: _World) -> None:
+    await world.start()
+    world.coordinator.single_hopper = True
+    # Hopper 2's count is left over from before the divider came out.
+    await world.fill(_fill(30, capacity=210), _fill(0))
+    assert world.phone() == ["Food runs out in about 5 days (30 portions left)."]
+
+
+async def test_a_low_food_notice_waits_for_the_phone_and_for_start_up(world: _World) -> None:
+    await world.start()
+    world.coordinator.startup_task = SimpleNamespace(done=lambda: False)  # names not restored yet
+    await world.fill(None, _fill(20))
+    world.coordinator.startup_task = SimpleNamespace(done=lambda: True)
+    world.notify.has_service.return_value = False  # the phone's integration has not started yet
+    await world.fill(None, _fill(20))
+    assert world.phone() == []
+    world.notify.has_service.return_value = True
+    await world.fill(None, _fill(20))
+    assert world.phone() == [LOW]
+
+
+async def test_the_low_food_notice_can_be_turned_off_or_sent_elsewhere(world: _World) -> None:
+    await world.start()
+    world.coordinator.entry.options = {CONF_LOW_FOOD_NOTIFY: False}
+    await world.fill(None, _fill(20))
+    assert world.phone() == []
+    world.coordinator.entry.options = {CONF_NOTIFY_SERVICE: "notify.mobile_app_other"}
+    await world.fill(None, _fill(20))
+    assert world.notify.async_call.call_args.args[:2] == ("notify", "mobile_app_other")
 
 
 async def test_the_fountain_problem_sensor_adds_fallback_to_its_own_codes_and_exposes_the_watchdog(

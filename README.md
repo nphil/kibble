@@ -75,6 +75,8 @@ After setup, press **Configure** on the Kibble integration. All of these are opt
 | Scrypted clips server | Adds a short video clip to each meal in the timeline. |
 | Vision judge server and model alias | A second-opinion vision model that can hide a false alarm or correct a name. |
 | CoralHub server and API token | Uses a Google Coral for more accurate cat recognition. Falls back to the built-in recognizer if it is unreachable. |
+| Phone notices | One when a hopper is about to run out (feeder) and one when a cat plays in the water (fountain), each with its own switch, both on by default. |
+| Notify service | Which phone they go to, for example `notify.mobile_app_your_phone`. |
 
 ## Entities and actions
 
@@ -90,7 +92,7 @@ Entities are grouped under one device per feeder.
 | Feeder buttons | Pairing button, button 1 and button 2 as events |
 | Settings | Detection and sound switches, sensitivity numbers, quiet-hours text fields, camera indicator, selected sound. Many of these are disabled until you turn them on. |
 | Wi-Fi and health | Wi-Fi network picker, Wi-Fi signal, cloud connection, firmware, control path, stored clips |
-| Alerts | A "Problem" sensor (feeder and fountain) that turns on, with a Repairs issue and a notification, when the device is running its backup software or a scheduled meal was not dispensed or came out short; "Clear alerts" button. See `docs/44-feeder-alerts.md` |
+| Alerts | A "Problem" sensor (feeder and fountain) that turns on, with a Repairs issue and a notification, when the device is running its backup software or a scheduled meal was not dispensed or came out short; "Clear alerts" button. A phone notice about 5 days before a hopper runs out, and when it has. See `docs/44-feeder-alerts.md` |
 | Stack | A select that switches the feeder between the Petkit stack and KibbleOS (it reboots the feeder) |
 
 Actions: `kibble.feed`, `kibble.cancel_feed`, `kibble.set_hopper_level` (tell the feeder how full a

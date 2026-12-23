@@ -1,4 +1,4 @@
-# Feeder alerts: backup software, missed meals, short meals (0.30.11)
+# Feeder alerts: backup software, missed meals, short meals, food running out
 
 Why: on 2026-12-15 the Cat Feeder fell back from LibreFeed to the vendor software (`kibbled`) for ten
 hours. The 00:00 meal (2 + 4 portions) never came out and Home Assistant showed nothing wrong.
@@ -58,11 +58,40 @@ yesterday; DST-safe) is judged:
 
 Feed rows come from the store (`feeds`) plus the latest poll.
 
+## Phone notice: food running out
+
+A phone notice, not a problem: the Problem sensor, Repairs and Home Assistant's own notifications
+stay out of it. `alerts.py`'s `food_notice` judges each hopper's count
+([37-hopper-level.md](37-hopper-level.md)) and `AlertManager._notify_food` sends it, titled with the
+device name:
+
+- **Runs out soon**, at 5 days of enabled scheduled meals out of that hopper (`FOOD_LOW_DAYS`), or at a
+  tenth of the hopper when that is more or nothing is scheduled out of it: "Kibble runs out in about 5 days
+  (20 portions left)."
+- **Ran out**, when the count reaches 0: "Kibble has probably run out. Refill it, then set its level on the
+  feeder card." "Probably", because the count is an estimate.
+
+Each is sent once per level report (`fill.at`): refilling and setting a level starts over. Whoever reports a
+level that is already low, or empty, is not told so. The feeder card's own "Low" chip is a fixed tenth of
+the hopper, so the notice usually comes first.
+
+With the divider out only hopper 1's count is judged, against both sides' portions, and it is called "Food".
+A hopper nobody has set a level for never notifies, nor does the vendor stack (it has no count).
+
+Nothing is sent until the entry's start-up task is done, because the food names and the divider are
+restored by entities that the first poll creates. When the notify service does not exist (yet) the notice
+stays due and goes out once it does.
+
+Options (feeder entry, Settings > Devices > Configure): `low_food_notify` (default on), and
+`notify_service`, shared with the fountain's splash notice ([43-fountain-automation.md](43-fountain-automation.md));
+each entry has its own. The feeder's low-food warning switch (`food_warn`) does not affect it.
+
 ## Persisted state
 
 One JSON value in `meta` (`alerts_state`, `KibbleStore.async_get_alert_state`/`async_set_alert_state`):
 `seen` (LibreFeed seen), `since` (fallback start), `ack`, `chosen` (last deliberate vendor switch),
-`notified` (last 24 episode keys), `schedule` (last LibreFeed schedule, without last-attempt fields).
+`notified` (last 24 episode keys), `schedule` (last LibreFeed schedule, without last-attempt fields),
+`food` (per hopper: the level report last told about on the phone, and whether that was "soon" or "ran out").
 Written only when it changes.
 
 ## Junk rows from the vendor stack
