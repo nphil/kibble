@@ -142,8 +142,8 @@ ENTITY_STACKS: dict[tuple[Platform, str], frozenset[Stack]] = {
     # `feed`/`feed_hopper_1`/`feed_hopper_2`/`cancel_feed` are both (`POST /feed(/cancel)`).
     (Platform.BUTTON, "beep"): _LIBREFEED_ONLY,  # `POST /beep` -- absent from kibbled's own route table
     (Platform.BUTTON, "replace_desiccant"): _LIBREFEED_ONLY,  # `POST /desiccant` -- same, absent from kibbled
-    # `POST /hopper/full` (docs/37-hopper-full.md) -- LibreFeed-only, same footing as `/beep`/
-    # `/desiccant` above: absent from kibbled's own route table (`api.py`'s `mark_hopper_full`
+    # `POST /hopper/level` (docs/37-hopper-level.md) -- LibreFeed-only, same footing as `/beep`/
+    # `/desiccant` above: absent from kibbled's own route table (`api.py`'s `set_hopper_level`
     # docstring), so a vendor-stack press would 404 rather than do anything.
     (Platform.BUTTON, "hopper_1_full"): _LIBREFEED_ONLY,
     (Platform.BUTTON, "hopper_2_full"): _LIBREFEED_ONLY,
@@ -167,9 +167,8 @@ ENTITY_STACKS: dict[tuple[Platform, str], frozenset[Stack]] = {
     #
     # sensor.py's exceptions:
     (Platform.SENSOR, "agent_starts"): _LIBREFEED_ONLY,  # `kibbled_start_count` -- kibbled's own restart counter
-    # `hopper_full_at`/`hopper_portions_since_full`/`hopper_full_to_low` (docs/37-hopper-full.md)
-    # are LibreFeed-only `GET /state` fields (`api.py`'s `FeederState` docstring) -- on vendor
-    # these stay permanently null, so the sensor would just be permanently unknown rather than
+    # `hopper_fill` (docs/37-hopper-level.md) is a LibreFeed-only `GET /state` field -- on vendor
+    # it stays permanently absent, so the sensor would just be permanently unknown rather than
     # meaningfully unavailable; gate it like every other LibreFeed-only reading above.
     (Platform.SENSOR, "hopper_1_remaining"): _LIBREFEED_ONLY,
     (Platform.SENSOR, "hopper_2_remaining"): _LIBREFEED_ONLY,

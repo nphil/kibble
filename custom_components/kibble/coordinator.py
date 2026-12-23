@@ -1468,12 +1468,16 @@ class KibbleCoordinator(DataUpdateCoordinator[KibbleData]):
         await self.client.wifi_forget(ssid)
         await self.async_request_refresh()
 
-    async def async_mark_hopper_full(self, hopper: str) -> None:
-        """Tells the daemon `hopper` (`"1"`/`"2"`/`"both"`) was just physically refilled to
-        capacity, then refreshes so `sensor.*_hopper_N_remaining` reflects the reset counters
-        immediately."""
+    async def async_set_hopper_level(self, hopper: str, percent: int) -> None:
+        """Tells the daemon `hopper` (`"1"`/`"2"`/`"both"`) is `percent` full right now, then
+        refreshes so its level and `sensor.*_hopper_N_remaining` follow immediately.
+
+        With the divider out there is one bin and it feeds through dispenser 1 alone
+        (`async_feed`), so that is the side that counts it."""
+        if self.single_hopper:
+            hopper = HOPPER_1
         try:
-            await self.client.mark_hopper_full(hopper)
+            await self.client.set_hopper_level(hopper, percent, shared=self.single_hopper)
         finally:
             await self.async_request_refresh()
 

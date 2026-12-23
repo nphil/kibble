@@ -521,6 +521,7 @@
   "services": {
     "feed": "mdi:bowl-mix",
     "cancel_feed": "mdi:stop-circle-outline",
+    "set_hopper_level": "mdi:tray-full",
     "schedule_set": "mdi:calendar-sync",
     "schedule_add": "mdi:calendar-plus",
     "schedule_remove": "mdi:calendar-remove",

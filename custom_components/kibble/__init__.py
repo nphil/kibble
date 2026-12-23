@@ -41,6 +41,7 @@ from .const import (
     ATTR_OFF_MS,
     ATTR_ON_MS,
     ATTR_PASSWORD,
+    ATTR_PERCENT,
     ATTR_SECONDS,
     ATTR_SSID,
     ATTR_TIME,
@@ -93,6 +94,7 @@ from .const import (
     SERVICE_SCHEDULE_SET_ENABLED,
     SERVICE_SCHEDULE_SKIP,
     SERVICE_SET_DESICCANT,
+    SERVICE_SET_HOPPER_LEVEL,
     SERVICE_WIFI_CONNECT,
     SETUP_BUDGET_SECONDS,
 )
@@ -155,6 +157,14 @@ FEED_SCHEMA = vol.Schema(
 )
 
 CANCEL_SCHEMA = vol.Schema({vol.Required("device_id"): cv.string})
+
+SET_HOPPER_LEVEL_SCHEMA = vol.Schema(
+    {
+        vol.Required("device_id"): cv.string,
+        vol.Required(ATTR_HOPPER): vol.In(HOPPERS),
+        vol.Required(ATTR_PERCENT): vol.All(vol.Coerce(int), vol.Range(min=0, max=100)),
+    }
+)
 
 _SCHEDULE_AMOUNT = vol.All(
     vol.Coerce(int), vol.Range(min=MIN_SCHEDULE_AMOUNT, max=MAX_SCHEDULE_AMOUNT)
@@ -870,6 +880,13 @@ def _async_register_services(hass: HomeAssistant) -> None:
         except KibbleError as err:
             raise_agent_action_failed("Cancel", err)
 
+    async def handle_set_hopper_level(call: ServiceCall) -> None:
+        coordinator = _coordinator_for_device(hass, call.data["device_id"])
+        try:
+            await coordinator.async_set_hopper_level(call.data[ATTR_HOPPER], call.data[ATTR_PERCENT])
+        except KibbleError as err:
+            raise_agent_action_failed("Set hopper level", err)
+
     async def handle_schedule_set(call: ServiceCall) -> None:
         coordinator = _coordinator_for_device(hass, call.data["device_id"])
         entries = [_entry_payload(e) for e in call.data[ATTR_ENTRIES]]
@@ -1031,6 +1048,9 @@ def _async_register_services(hass: HomeAssistant) -> None:
 
     hass.services.async_register(DOMAIN, SERVICE_FEED, handle_feed, FEED_SCHEMA)
     hass.services.async_register(DOMAIN, SERVICE_CANCEL_FEED, handle_cancel, CANCEL_SCHEMA)
+    hass.services.async_register(
+        DOMAIN, SERVICE_SET_HOPPER_LEVEL, handle_set_hopper_level, SET_HOPPER_LEVEL_SCHEMA
+    )
     hass.services.async_register(
         DOMAIN, SERVICE_SCHEDULE_SET, handle_schedule_set, SCHEDULE_SET_SCHEMA
     )

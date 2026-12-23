@@ -677,6 +677,24 @@
         }
       }
     },
+    "set_hopper_level": {
+      "name": "Set hopper level",
+      "description": "Tell the feeder how full a hopper is right now. It has no working level sensor, so it counts the portions dispensed from the level you give it. Setting 0% when a hopper runs empty also teaches it how much a full one holds.",
+      "fields": {
+        "device_id": {
+          "name": "Feeder",
+          "description": "The feeder whose hopper this is."
+        },
+        "hopper": {
+          "name": "Hopper",
+          "description": "Which hopper. With the divider removed there is one shared bin, whichever you pick."
+        },
+        "percent": {
+          "name": "Level",
+          "description": "How full it is: 100% is filled to the MAX line, 0% is empty."
+        }
+      }
+    },
     "schedule_set": {
       "name": "Set schedule",
       "description": "Replace the whole feed schedule with a new list of entries.",

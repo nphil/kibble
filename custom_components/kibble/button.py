@@ -387,9 +387,9 @@ class KibbleReplaceDesiccantButton(KibbleEntity, ButtonEntity):
 
 
 class KibbleMarkHopperFullButton(KibbleEntity, ButtonEntity):
-    """Tells the daemon this hopper (or both) was just physically refilled to capacity,
-    resetting its full/since-full counters so `sensor.*_hopper_N_remaining` starts counting
-    down from a known point again (LibreFeed-only -- see `stacks.py`)."""
+    """Tells the daemon this hopper (or both) is full to the top right now, so
+    `sensor.*_hopper_N_remaining` counts down from there; `kibble.set_hopper_level` says any
+    other level (LibreFeed-only -- see `stacks.py`)."""
 
     entity_description: KibbleMarkHopperFullDescription
 
@@ -399,6 +399,6 @@ class KibbleMarkHopperFullButton(KibbleEntity, ButtonEntity):
 
     async def async_press(self) -> None:
         try:
-            await self.coordinator.async_mark_hopper_full(self.entity_description.hopper)
+            await self.coordinator.async_set_hopper_level(self.entity_description.hopper, 100)
         except KibbleError as err:
             raise_agent_action_failed("Mark hopper full", err)

@@ -117,6 +117,35 @@ def _int_or_none(value: Any) -> int | None:
 
 
 @dataclass(frozen=True, slots=True)
+class HopperFill:
+    """What a person last said about how full one hopper is, and what has left it since: one
+    entry of `GET /state`'s `hopper_fill` (LibreFeed-only, docs/37-hopper-level.md)."""
+
+    #: Unix time they said it.
+    at: int
+    #: 0 (ran empty) to 100 (filled to the top).
+    percent: int
+    portions_since: int
+    #: Portions a completely full hopper holds: PETKIT's own figure until running one empty has
+    #: measured it (`capacity_learned`).
+    capacity: int
+    capacity_learned: bool
+    #: Portions left.
+    remaining: int
+
+    @classmethod
+    def from_json(cls, data: dict[str, Any]) -> HopperFill:
+        return cls(
+            at=int(data["at"]),
+            percent=int(data["percent"]),
+            portions_since=int(data["portions_since"]),
+            capacity=int(data["capacity"]),
+            capacity_learned=bool(data["capacity_learned"]),
+            remaining=int(data["remaining"]),
+        )
+
+
+@dataclass(frozen=True, slots=True)
 class FeederState:
     """One snapshot of the feeder, as reported by `GET /state`."""
 
@@ -140,23 +169,16 @@ class FeederState:
     #: True while an animal is over the bowl, so the two readings above are the last
     #: unobstructed ones rather than live.
     bowl_occluded: bool
-    #: Per-hopper "is the food level at or below the vendor's own low-food threshold" flag --
-    #: `GET /state`'s `hopper_empty`, `[hopper_1, hopper_2]`. `None` while the feeder has never
-    #: reported a level for that hopper since its last boot (kibble docs/07-config.md).
+    #: `GET /state`'s `hopper_empty`, `[hopper_1, hopper_2]`: `hopper_level` is 0 and the
+    #: feeder's low-food warning is on. `None` while the level is unknown.
     hopper_empty: tuple[bool | None, bool | None]
-    #: `GET /state`'s `hopper_level`: the MCU's own three-way reading per hopper, 0 empty /
-    #: 1 low / 2 ok, `None` until the MCU has reported one since boot.
+    #: `GET /state`'s `hopper_level` per hopper, 0 empty / 1 low / 2 ok. LibreFeed counts it from
+    #: `hopper_fill` (the feeder's own sensor says "ok" even when a hopper is bone dry) and
+    #: answers `None` until a person has said how full that hopper is; the vendor stack passes
+    #: the sensor on.
     hopper_level: tuple[int | None, int | None]
-    #: Per-hopper "mark as full" bookkeeping (`GET /state`'s `hopper_full_at`/
-    #: `hopper_portions_since_full`/`hopper_full_to_low`, LibreFeed-only): the unix time it was
-    #: last marked full, how many portions have dispensed from it since, and the portions the
-    #: daemon has learned it takes to run from full down to the low-food sensor tripping. All
-    #: `None` per hopper until it has been marked full at least once; `hopper_full_to_low`
-    #: specifically stays `None` until the daemon has actually seen that hopper run all the way
-    #: down to low after being marked -- it is a learned number, not a configured one.
-    hopper_full_at: tuple[int | None, int | None]
-    hopper_portions_since_full: tuple[int | None, int | None]
-    hopper_full_to_low: tuple[int | None, int | None]
+    #: `None` per hopper until a person has said how full it is, and always on the vendor stack.
+    hopper_fill: tuple[HopperFill | None, HopperFill | None]
     #: Kibble's own bowl-fullness estimate, computed on-device from the camera by the same
     #: vendor vision model the feeder itself uses -- the vendor only runs that model while its
     #: cloud session is up (kibble docs/34), so this is the only reading that exists with the
@@ -206,9 +228,7 @@ class FeederState:
         hopper_empty = data.get("hopper_empty") or [None, None]
         hopper_level = data.get("hopper_level") or [None, None]
         local = data.get("bowl_fill_local") or [None, None]
-        full_at = data.get("hopper_full_at") or [None, None]
-        portions_since_full = data.get("hopper_portions_since_full") or [None, None]
-        full_to_low = data.get("hopper_full_to_low") or [None, None]
+        fill_1, fill_2 = data.get("hopper_fill") or (None, None)
         local_frame = data.get("bowl_fill_local_frame_unix")
         # `kibbled_last_exit_code` is null on a first, clean start -- a real 0 means "the
         # previous run exited successfully", which is a different fact, so neither collapses
@@ -238,17 +258,9 @@ class FeederState:
                 local[0],
                 int(local_frame) if isinstance(local_frame, (int, float)) else None,
             ),
-            hopper_full_at=(
-                full_at[0] if len(full_at) > 0 else None,
-                full_at[1] if len(full_at) > 1 else None,
-            ),
-            hopper_portions_since_full=(
-                portions_since_full[0] if len(portions_since_full) > 0 else None,
-                portions_since_full[1] if len(portions_since_full) > 1 else None,
-            ),
-            hopper_full_to_low=(
-                full_to_low[0] if len(full_to_low) > 0 else None,
-                full_to_low[1] if len(full_to_low) > 1 else None,
+            hopper_fill=(
+                HopperFill.from_json(fill_1) if fill_1 else None,
+                HopperFill.from_json(fill_2) if fill_2 else None,
             ),
             event_counter=int(data.get("event_counter") or 0),
             agent_starts=int(data.get("kibbled_start_count") or 0),
@@ -1135,12 +1147,15 @@ class KibbleClient:
         one currently providing connectivity."""
         return WifiState.from_json(await self._request("POST", "/wifi/forget", {"ssid": ssid}))
 
-    async def mark_hopper_full(self, hopper: str) -> dict:
-        """`POST /hopper/full`: tells the daemon this hopper was just physically refilled to
-        capacity, resetting `hopper_full_at`/`hopper_portions_since_full` to start counting
-        from now (LibreFeed-only, same footing as `/beep`/`/desiccant`: a 404 here is a real
-        failure, not an optional read to fall back on). `hopper` is `"1"`/`"2"`/`"both"`."""
-        return await self._request("POST", "/hopper/full", {"hopper": hopper})
+    async def set_hopper_level(self, hopper: str, percent: int, *, shared: bool) -> dict:
+        """`POST /hopper/level`: a person says this hopper is `percent` full right now, which
+        restarts its portion count; 0 means it ran empty and also teaches the daemon how much a
+        full one holds (LibreFeed-only, same footing as `/beep`/`/desiccant`: a 404 here is a
+        real failure, not an optional read to fall back on). `hopper` is `"1"`/`"2"`/`"both"`;
+        `shared` says the divider is out, so hopper 1 stands for the whole bin."""
+        return await self._request(
+            "POST", "/hopper/level", {"hopper": hopper, "percent": percent, "shared": shared}
+        )
 
     async def spool_stats(self) -> SpoolStats:
         """`GET /spool`: the feeder's bounded transient evidence store's current usage."""

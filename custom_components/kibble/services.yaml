@@ -41,6 +41,31 @@ cancel_feed:
         device:
           integration: kibble
 
+set_hopper_level:
+  fields:
+    device_id:
+      required: true
+      selector:
+        device:
+          integration: kibble
+    hopper:
+      required: true
+      selector:
+        select:
+          options:
+            - "1"
+            - "2"
+            - both
+    percent:
+      required: true
+      selector:
+        number:
+          min: 0
+          max: 100
+          step: 5
+          unit_of_measurement: "%"
+          mode: slider
+
 schedule_set:
   fields:
     device_id:

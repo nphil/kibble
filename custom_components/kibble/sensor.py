@@ -69,19 +69,10 @@ def _hopper_level_name(level: int | None) -> str | None:
     return HOPPER_LEVELS[level] if level is not None and 0 <= level < len(HOPPER_LEVELS) else None
 
 
-def hopper_remaining(full_to_low: int | None, portions_since_full: int | None) -> int | None:
-    """Portions estimated left in a hopper before it should hit its low-food threshold, or
-    `None` while the daemon hasn't learned that hopper's full-to-low capacity yet (or it was
-    never marked full)."""
-    if full_to_low is None or portions_since_full is None:
-        return None
-    return max(0, full_to_low - portions_since_full)
-
-
 @dataclass(frozen=True, kw_only=True)
 class KibbleHopperRemainingDescription(SensorEntityDescription):
-    """A per-hopper "portions left" sensor and which slot of `FeederState`'s full/since-full
-    tuples it reads."""
+    """A per-hopper "portions left" sensor and which slot of `FeederState.hopper_fill` it
+    reads."""
 
     index: int
 
@@ -106,8 +97,8 @@ HOPPER_REMAINING_SENSORS: tuple[KibbleHopperRemainingDescription, ...] = (
 
 SENSORS: tuple[KibbleSensorDescription, ...] = (
     KibbleSensorDescription(
-        # The MCU's own three-way hopper reading (docs/07-config.md §10) -- the closest thing
-        # this feeder has to a hopper gauge; the `_empty` binary sensors are its collapsed form.
+        # Counted by the feeder from the level a person last gave it (docs/37-hopper-level.md);
+        # the `_empty` binary sensors are its collapsed form.
         key="hopper_1_level",
         translation_key="hopper_1_level",
         device_class=SensorDeviceClass.ENUM,
@@ -509,9 +500,8 @@ class KibbleFountainSensor(KibbleEntity, SensorEntity):
 
 
 class KibbleHopperRemainingSensor(KibbleEntity, SensorEntity):
-    """Portions left in hopper `entity_description.index` before it should hit its low-food
-    threshold. Unknown until the hopper has been marked full at least once and the daemon has
-    learned its full-to-low capacity."""
+    """Portions left in hopper `entity_description.index`, counted by the feeder from the level
+    a person last gave it (docs/37-hopper-level.md). Unknown until they have."""
 
     entity_description: KibbleHopperRemainingDescription
 
@@ -523,19 +513,20 @@ class KibbleHopperRemainingSensor(KibbleEntity, SensorEntity):
 
     @property
     def native_value(self) -> int | None:
-        state = self.coordinator.data.state
-        idx = self.entity_description.index
-        return hopper_remaining(state.hopper_full_to_low[idx], state.hopper_portions_since_full[idx])
+        fill = self.coordinator.data.state.hopper_fill[self.entity_description.index]
+        return fill.remaining if fill else None
 
     @property
-    def extra_state_attributes(self) -> dict[str, Any]:
-        state = self.coordinator.data.state
-        idx = self.entity_description.index
-        full_at = state.hopper_full_at[idx]
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        fill = self.coordinator.data.state.hopper_fill[self.entity_description.index]
+        if fill is None:
+            return None
         return {
-            "full_at": dt_util.utc_from_timestamp(full_at).isoformat() if full_at is not None else None,
-            "portions_since_full": state.hopper_portions_since_full[idx],
-            "full_to_low": state.hopper_full_to_low[idx],
+            "filled_at": dt_util.utc_from_timestamp(fill.at).isoformat(),
+            "filled_percent": fill.percent,
+            "portions_since": fill.portions_since,
+            "capacity": fill.capacity,
+            "capacity_learned": fill.capacity_learned,
         }
 
 

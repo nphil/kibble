@@ -26,6 +26,7 @@ from unittest.mock import AsyncMock, Mock
 
 import numpy as np
 import pytest
+import voluptuous as vol
 from homeassistant.config_entries import SOURCE_USER, ConfigEntryState
 from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import CoreState, HomeAssistant
@@ -146,7 +147,7 @@ class FakeFeeder:
             "f1-after.jpg": _jpeg_bytes((60, 80, 60)),
         }
         self.deleted_assets: list[str] = []
-        self.hopper_full_calls: list[str] = []
+        self.hopper_level_calls: list[dict[str, Any]] = []
         self.feed_calls: list[dict[str, Any]] = []
         self._feeds: list[dict[str, Any]] = [
             {
@@ -169,12 +170,15 @@ class FakeFeeder:
             "bowl_occluded": False,
             "hopper_empty": [False, False],
             "hopper_level": [2, 2],
-            # hopper 1 marked full once, 3 portions dispensed since, daemon has learned this
-            # hopper runs 10 portions full-to-low -> 7 remaining, a real assertable number.
-            # hopper 2 has never been marked full -> stays unknown.
-            "hopper_full_at": [self.eat_ts, None],
-            "hopper_portions_since_full": [3, None],
-            "hopper_full_to_low": [10, None],
+            # Hopper 1 was reported half full and 3 portions have left it; nobody has ever said
+            # how full hopper 2 is, so it stays unknown.
+            "hopper_fill": [
+                {
+                    "at": self.eat_ts, "percent": 50, "portions_since": 3, "capacity": 85,
+                    "capacity_learned": False, "shared": False, "remaining": 40,
+                },
+                None,
+            ],
             "bowl_fill_local": [15, self.eat_ts],
             "event_counter": 2,
             "kibbled_start_count": 1,
@@ -287,8 +291,8 @@ def _install_fake_agent(monkeypatch: pytest.MonkeyPatch, feeder: FakeFeeder) -> 
         if method == "POST" and path == "/feed":
             feeder.feed_calls.append(dict(payload or {}))
             return {"ok": True}
-        if method == "POST" and path == "/hopper/full":
-            feeder.hopper_full_calls.append(payload["hopper"])
+        if method == "POST" and path == "/hopper/level":
+            feeder.hopper_level_calls.append(dict(payload))
             return {"ok": True}
         if method == "DELETE" and path.startswith("/events/"):
             feeder.deleted_assets.append(path.removeprefix("/events/"))
@@ -334,7 +338,7 @@ def fake_agent(monkeypatch: pytest.MonkeyPatch, feeder: FakeFeeder) -> FakeFeede
 def vendor_fake_agent(monkeypatch: pytest.MonkeyPatch, hass: HomeAssistant) -> FakeFeeder:
     """Same canned data as `fake_agent`, but `GET /mode` reports the vendor stack -- proves
     LibreFeed-only entities (docs/37-hopper-full.md's hopper buttons/sensors, among others)
-    stay off a feeder that cannot actually serve `POST /hopper/full`/`hopper_full_*` fields."""
+    stay off a feeder that cannot actually serve `POST /hopper/level`/`hopper_fill`."""
     vendor_feeder = FakeFeeder(stack="vendor")
     _install_fake_agent(monkeypatch, vendor_feeder)
     return vendor_feeder
@@ -512,13 +516,13 @@ async def test_ingest_writes_real_store_files(
 # --- hopper buttons/sensors (docs/37-hopper-full.md) ---------------------------------------
 
 
-async def test_hopper_entities_created_and_mark_full_button_writes_through(
+async def test_hopper_entities_created_and_level_reports_write_through(
     hass: HomeAssistant, configured_entry: MockConfigEntry, fake_agent: FakeFeeder
 ) -> None:
     """The three hopper buttons and two hopper-remaining sensors exist (LibreFeed stack, per
-    stacks.py's `_LIBREFEED_ONLY` gate), the remaining-portions math is real
-    (`hopper_remaining(10, 3) == 7`), and pressing a button really calls `POST /hopper/full`
-    with the right hopper id end to end through button.py -> coordinator.py -> api.py."""
+    stacks.py's `_LIBREFEED_ONLY` gate) and show the feeder's own count, and both ways to report
+    a level, a "full" button and the `kibble.set_hopper_level` action, really reach
+    `POST /hopper/level`."""
     registry = er.async_get(hass)
 
     button_ids: dict[str, str] = {}
@@ -534,14 +538,32 @@ async def test_hopper_entities_created_and_mark_full_button_writes_through(
     remaining_2 = registry.async_get_entity_id("sensor", DOMAIN, f"{SERIAL}_hopper_2_remaining")
     assert remaining_1 is not None
     assert remaining_2 is not None
-    assert hass.states.get(remaining_1).state == "7"
-    assert hass.states.get(remaining_2).state == STATE_UNKNOWN  # never marked full
+    assert hass.states.get(remaining_1).state == "40"
+    assert hass.states.get(remaining_1).attributes["filled_percent"] == 50
+    assert hass.states.get(remaining_2).state == STATE_UNKNOWN  # nobody has said how full it is
 
     await hass.services.async_call(
         "button", "press", {"entity_id": button_ids["hopper_full"]}, blocking=True
     )
+    device_id = registry.async_get(remaining_2).device_id
+    await hass.services.async_call(
+        DOMAIN,
+        "set_hopper_level",
+        {"device_id": device_id, "hopper": "2", "percent": 55},
+        blocking=True,
+    )
     await hass.async_block_till_done()
-    assert fake_agent.hopper_full_calls == ["both"]
+    assert fake_agent.hopper_level_calls == [
+        {"hopper": "both", "percent": 100, "shared": False},
+        {"hopper": "2", "percent": 55, "shared": False},
+    ]
+    with pytest.raises(vol.Invalid):
+        await hass.services.async_call(
+            DOMAIN,
+            "set_hopper_level",
+            {"device_id": device_id, "hopper": "2", "percent": 101},
+            blocking=True,
+        )
 
 
 async def test_hopper_divider_defaults_to_two_compartments_and_survives_a_reload(
@@ -1123,7 +1145,7 @@ async def test_nothing_is_written_to_the_feeder_when_it_answers_after_setup(
         ("DELETE", "events")
     }
     assert fake_agent.feed_calls == []
-    assert fake_agent.hopper_full_calls == []
+    assert fake_agent.hopper_level_calls == []
 
 
 async def test_a_feeder_that_refuses_the_first_polls_is_retried_in_the_background(

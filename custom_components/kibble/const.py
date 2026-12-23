@@ -115,8 +115,10 @@ MAX_FOUNTAIN_FLOW_MINUTES = 60
 
 SERVICE_FEED = "feed"
 SERVICE_CANCEL_FEED = "cancel_feed"
+SERVICE_SET_HOPPER_LEVEL = "set_hopper_level"
 
 ATTR_HOPPER = "hopper"
+ATTR_PERCENT = "percent"
 ATTR_AMOUNT = "amount"
 # Optional second amount for a `hopper="both"` feed: hopper 1 gets `amount`, hopper 2 gets
 # `amount2` (defaults to `amount` when omitted, keeping every pre-existing caller -- schedules,
