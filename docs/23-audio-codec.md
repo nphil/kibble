@@ -1778,7 +1778,7 @@ of frames per file (an end-of-stream send). Two `play_aac_file` sent back to bac
 **+46** continuous, no plateau, two worker threads briefly alive -- `media` **serializes** them
 on its internal mutex and plays them gaplessly (as far as the driver counter can show) [HIGH].
 
-**Cutover (commit `4ca7545`, md5 `e50c3cca…`, live):** `/speak` encodes to ADTS, stages it at
+**Cutover (commit `3e18fb5`, md5 `e50c3cca…`, live):** `/speak` encodes to ADTS, stages it at
 `/tmp/kibble-speak.aac` (tmpfs; `.part` + `rename`), sends `PLAY_AAC_FILE` with the path, polls
 `SndFrm` until the delta reaches the frame count (or nominal length + 3 s), removes the file.
 `/clips/<name>/play` sends the stored clip's own path. The finite-clip ring player is deleted;

@@ -1,6 +1,6 @@
 # Local push: design for moving the HA integration off polling
 
-**Status:** implemented and live 2026-09-16 (agent `65129f1`, HA `9f1cd37`+`d39e223`).
+**Status:** implemented and live 2026-09-16 (agent `ef0d89e`, HA `345e833`+`7f44be4`).
 Written as a design first, then annotated with what the implementation and the live tests
 showed (§8). Against HA 2026.9.2. Every reference citation below was read in the installed HA source
 (`homeassistant/components/{wled,unifiprotect,shelly,reolink,esphome}` and
