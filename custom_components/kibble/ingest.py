@@ -587,7 +587,6 @@ class Ingestor:
         self, events: Sequence[DetectionEvent], feeds: Sequence[FeedRecord]
     ) -> None:
         assert self.coordinator is not None  # wired by `__init__.py` before any ingest can run
-        self.coordinator.bowl_fill_settle_pending()
         # Only LibreFeed numbers its tracks (ids start at 1) and keeps their pictures: a row with no
         # `event_id` comes from the vendor stack's own `/events` (`DetectionEvent.from_json` reads
         # the missing id as 0). Ingesting it made a pictureless "Who is this cat?" row, under the
@@ -864,8 +863,6 @@ class Ingestor:
             # early by the clock that stack keeps (`store.VENDOR_SCHEDULER_FEED_PREFIX`): the
             # real feed is already on record.
             return
-        if existing_raw is None:
-            self.coordinator.async_apply_bowl_fill_feed(feed)
         existing = existing_raw or {}
         before = existing.get("before")
         if before is None and feed.before:

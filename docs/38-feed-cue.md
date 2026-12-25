@@ -52,7 +52,7 @@ integration's existing polling/parsing.
   card's hold-to-feed, `kibble.feed`, the feeder's own button) stays silent: the person is right
   there and can play the cue from the camera card's "call the cats" when they want it.
 - **Never without food.** A rejected command, a missed or surplus-skipped schedule occurrence,
-  `kibble.beep`/`button.*_beep`, `POST /speaker/tone`'s self-test, and calibration never trigger
+  `kibble.beep`/`button.*_beep`, `POST /speaker/tone`'s self-test never trigger
   it -- none of those paths are wired to it at all, not merely gated off.
 - **A call and a following dispense share one cue.** `kibble.call_cats`/`button.*_call_cats`
   played the cue for a meal nphil then hand-feeds; a real dispense that follows within 3 minutes

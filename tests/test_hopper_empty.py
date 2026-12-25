@@ -5,7 +5,7 @@ gate and `ble`'s own warning-flag setter/clearer both treat a hopper's raw 0/1/2
 problem below 2, not just at a literal 0 (`agent/src/state.rs::off::FOOD_1`/`FOOD_2`,
 disassembly-proven against two independent vendor code paths). This covers both the API layer
 (`FeederState.from_json`) and the entity layer (`KibbleHopperEmptySensor`, which just indexes
-into it) -- the same split as `test_bowl_fill_source.py`.
+into it).
 """
 
 from __future__ import annotations
@@ -29,7 +29,6 @@ def _state(**overrides) -> FeederState:
         "volume": 9,
         "desiccant_days": 100,
         "feeding": False,
-        "bowl_fill": None,
         "event_counter": 0,
     }
     payload.update(overrides)

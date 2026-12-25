@@ -85,7 +85,7 @@ Entities are grouped under one device per feeder.
 | Area | What is there |
 |---|---|
 | Feeding | Buttons to feed both, hopper 1, hopper 2 and to cancel; amount numbers; "Feeding" sensor |
-| Food | Hopper 1 and 2 level and empty sensors, bowl fill, "Bowl empty", desiccant days left; refill and desiccant buttons |
+| Food | Hopper 1 and 2 level and empty sensors, "Food in bowl" (portions, read by the feeder's camera), "Bowl empty", desiccant days left; refill and desiccant buttons |
 | Schedule | Next feed and the schedule as sensors |
 | Cats | Presence sensor per cat, "Eating", last seen pet, last detection and detections today, dish before/after and last-detection images, avatar per cat |
 | Camera and sound | Camera, speaker (media player), status light, night vision, microphone, beep, call the cats |

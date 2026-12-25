@@ -65,16 +65,9 @@ HOPPER_EMPTY_SENSORS: tuple[KibbleHopperEmptyDescription, ...] = (
 
 
 class KibbleBowlEmptySensor(KibbleEntity, BinarySensorEntity):
-    """Whether the bowl is actually empty, per the feeder's own hysteretic verdict.
-
-    Exists because `sensor.*_bowl_fill` cannot answer the question an automation asks. That
-    number is a relative vision score, not a fraction of capacity: measured on the real device
-    (2026-09-19) an EMPTY bowl reads 0-8 rather than 0 -- the detector scores the bowl's own
-    texture and shadow -- while a small dispensed portion reads 15-21. Nothing has ever
-    measured what a full bowl scores, so the top of the range means nothing yet. Gating a
-    dispense on `bowl_fill < 10` therefore looks reasonable and is guesswork; this verdict is
-    the measured one, with a dead band and agreement across readings behind it, and it ignores
-    the 63-81 spikes a cat's head in the bowl produces.
+    """Whether there is nothing but crumbs in the bowl, per the feeder's own camera reader
+    (`GET /state`'s `bowl_empty`, true exactly when `bowl_portions` is 0.0). While an animal is
+    over the bowl (the `occluded` attribute) it is the last clear verdict.
 
     `None` (unknown) until the feeder has taken an unobstructed reading. An automation that
     dispenses food must require `is_state(..., 'on')` rather than `not is_state(..., 'off')`,
@@ -96,8 +89,7 @@ class KibbleBowlEmptySensor(KibbleEntity, BinarySensorEntity):
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
-        state = self.coordinator.data.state
-        return {"occluded": state.bowl_occluded, "fill_score": state.bowl_fill}
+        return {"occluded": self.coordinator.data.state.bowl_occluded}
 
 
 async def async_setup_entry(

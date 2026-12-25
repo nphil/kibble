@@ -62,6 +62,7 @@ class KibbleConfigFlow(ConfigFlow, domain=DOMAIN):
     """Ask for the feeder's address and prove the agent answers on it."""
 
     VERSION = 1
+    MINOR_VERSION = 2
 
     @staticmethod
     @callback

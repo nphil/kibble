@@ -42,7 +42,7 @@ Implemented in `coordinator.py`; full reasoning in that module's docstring. Summ
   row *if* a prior good snapshot exists: `_async_update_data` returns the stale snapshot instead
   of raising, so `DataUpdateCoordinator.last_update_success` stays `True` and **every entity
   keeps showing its last real value** — stale-but-present, not unavailable. For a cat feeder,
-  this is the correct trade: bowl-fill percentage, Wi-Fi signal, the cached schedule don't go
+  this is the correct trade: food in the bowl, Wi-Fi signal, the cached schedule don't go
   stale in any way that matters over 10–20 seconds, and a dashboard that flickers unavailable
   and back for a device that was never actually down is strictly worse than one showing a
   20-second-old number.

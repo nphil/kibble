@@ -1293,7 +1293,7 @@ def _spied_ingestor(sync: _SyncStore) -> tuple[Ingestor, _SpyEngine]:
     ingestor = _wired_ingestor(sync, _RecordingClient([]))
     engine = _SpyEngine()
     ingestor._engine = engine
-    ingestor.coordinator = SimpleNamespace(auto_learn_enabled=True, bowl_fill_settle_pending=lambda: None)
+    ingestor.coordinator = SimpleNamespace(auto_learn_enabled=True)
     return ingestor, engine
 
 
@@ -1316,18 +1316,11 @@ async def test_a_poll_never_rebuilds_or_rechecks_inline_even_when_auto_learn_add
 async def test_a_feed_older_than_retention_is_not_ingested_again_after_a_purge(tmp_path: Path) -> None:
     sync = _SyncStore(tmp_path, "entry1")
     ingestor, _ = _spied_ingestor(sync)
-    applied: list[str] = []
-    ingestor.coordinator = SimpleNamespace(
-        auto_learn_enabled=True,
-        bowl_fill_settle_pending=lambda: None,
-        retention_cutoff=lambda: 1_000_000,
-        async_apply_bowl_fill_feed=lambda feed: applied.append(feed.id),
-    )
+    ingestor.coordinator = SimpleNamespace(auto_learn_enabled=True, retention_cutoff=lambda: 1_000_000)
     old = FeedRecord(ts=999_000, id="old", amount1=1, amount2=0, manual=False, before=None, after=None)
 
     await ingestor.async_ingest([], [old])
 
-    assert applied == []
     assert sync.feed_asset_fields(feed_uid("entry1", old)) is None
 
 
@@ -1342,12 +1335,10 @@ _VENDOR_TWIN = FeedRecord(
 )
 
 
-def _feed_coordinator(applied: list[str]) -> SimpleNamespace:
+def _feed_coordinator() -> SimpleNamespace:
     return SimpleNamespace(
         auto_learn_enabled=True,
-        bowl_fill_settle_pending=lambda: None,
         retention_cutoff=lambda: 0,
-        async_apply_bowl_fill_feed=lambda feed: applied.append(feed.id),
         hopper_food=lambda hopper: None,
         single_hopper=False,
     )
@@ -1358,8 +1349,7 @@ async def test_the_12_hours_early_copy_of_a_feed_on_record_is_never_ingested(tmp
     second, wrongly timed meal in the timeline and count a dispense that never happened."""
     sync = _SyncStore(tmp_path, "entry1")
     ingestor, _ = _spied_ingestor(sync)
-    applied: list[str] = []
-    ingestor.coordinator = _feed_coordinator(applied)
+    ingestor.coordinator = _feed_coordinator()
 
     await ingestor.async_ingest([], [_VENDOR_TWIN])
     await ingestor.async_ingest([], [_VENDOR_COPY, _VENDOR_TWIN])
@@ -1367,14 +1357,12 @@ async def test_the_12_hours_early_copy_of_a_feed_on_record_is_never_ingested(tmp
 
     assert sync.feed_asset_fields(feed_uid("entry1", _VENDOR_COPY)) is None
     assert sync.feed_asset_fields(feed_uid("entry1", _VENDOR_TWIN)) is not None
-    assert applied == [_VENDOR_TWIN.id]
 
 
 async def test_a_copy_stored_before_its_twin_goes_once_the_twin_lands_and_is_not_ingested_again(tmp_path: Path) -> None:
     sync = _SyncStore(tmp_path, "entry1")
     ingestor, _ = _spied_ingestor(sync)
-    applied: list[str] = []
-    ingestor.coordinator = _feed_coordinator(applied)
+    ingestor.coordinator = _feed_coordinator()
 
     await ingestor.async_ingest([], [_VENDOR_COPY])
     assert sync.feed_asset_fields(feed_uid("entry1", _VENDOR_COPY)) is not None, "the only record so far"
@@ -1384,7 +1372,6 @@ async def test_a_copy_stored_before_its_twin_goes_once_the_twin_lands_and_is_not
 
     assert sync.feed_asset_fields(feed_uid("entry1", _VENDOR_COPY)) is None
     assert sync.feed_asset_fields(feed_uid("entry1", _VENDOR_TWIN)) is not None
-    assert applied == [_VENDOR_COPY.id, _VENDOR_TWIN.id]
 
 
 async def test_ingesting_one_event_returns_nothing(tmp_path: Path) -> None:
@@ -1545,9 +1532,7 @@ async def test_an_event_without_an_id_is_not_ingested_but_the_feeds_and_real_eve
     ingestor, _ = _spied_ingestor(sync)
     ingestor.coordinator = SimpleNamespace(
         auto_learn_enabled=True,
-        bowl_fill_settle_pending=lambda: None,
         retention_cutoff=lambda: 0,
-        async_apply_bowl_fill_feed=lambda feed: None,
         hopper_food=lambda _n: None,
         single_hopper=False,
     )

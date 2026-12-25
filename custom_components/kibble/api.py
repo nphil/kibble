@@ -52,22 +52,11 @@ class KibbleSpeakerBusyError(KibbleError):
     caller can give a clear, specific message instead of a generic `KibbleError`."""
 
 
-class KibbleCalibrationBusyError(KibbleError):
-    """`POST /calibration`'s `point` action 409s when it cannot trust the live bowl score
-    right now: an animal is over the bowl (the common case -- a reading taken through a cat
-    would poison the curve) or, more rarely, vision has not produced any bowl reading at all
-    yet. Raised distinctly from `KibbleSpeakerBusyError` (a completely unrelated 409, on
-    `/speak`/`/clips/<name>/play`) so a caller can show "wait for a clear bowl reading"
-    instead of a generic failure -- both cases are real, transient, retry-later conditions,
-    never a malformed request."""
-
-
 class KibbleCueCooldownError(KibbleError):
     """`POST /cue`'s per-call debounce (`speaker::SpeakerOwner::try_start_call`,
     `speaker::CALL_COOLDOWN`) 429s a call attempted before the previous one's cooldown has
-    elapsed. Raised distinctly from `KibbleSpeakerBusyError`/`KibbleCalibrationBusyError` (both
-    409s, an unrelated resource) so a caller can say "try again in a moment" instead of a
-    generic failure."""
+    elapsed. Raised distinctly from `KibbleSpeakerBusyError` (a 409, an unrelated resource) so a
+    caller can say "try again in a moment" instead of a generic failure."""
 
 
 class KibbleMediaError(KibbleError):
@@ -158,13 +147,13 @@ class FeederState:
     #: `GET /state`'s `eating`: `media`'s own eat-in-progress flag (kibble docs/34 Part 9) --
     #: set the moment its detector decides a pet is eating, cleared when the meal ends.
     eating: bool
-    #: `GET /state`'s `bowl_fill`: the feeder's own vision estimate of how full the bowl is
-    #: (0-100), None while it has none. One reading for the whole bowl (kibble docs/34 Part 10).
-    bowl_fill: int | None
-    #: `GET /state`'s `bowl_empty`: LibreFeed's hysteretic verdict on whether the bowl is
-    #: actually empty, as opposed to `bowl_fill` being a small number. `None` means the feeder
-    #: has not yet taken an unobstructed reading (or predates the field) -- which an automation
-    #: whose action is to dispense food must treat as "do not know", never as "empty".
+    #: `GET /state`'s `bowl_portions`: portions of food lying in the bowl, as the feeder's own
+    #: camera reader counts them (one decimal). `None` until it has had one clear look.
+    bowl_portions: float | None
+    #: `GET /state`'s `bowl_empty`: nothing but crumbs (exactly when `bowl_portions` is 0.0).
+    #: `None` means the feeder has not yet taken an unobstructed reading (or predates the field)
+    #: -- which an automation whose action is to dispense food must treat as "do not know",
+    #: never as "empty".
     bowl_empty: bool | None
     #: True while an animal is over the bowl, so the two readings above are the last
     #: unobstructed ones rather than live.
@@ -179,12 +168,6 @@ class FeederState:
     hopper_level: tuple[int | None, int | None]
     #: `None` per hopper until a person has said how full it is, and always on the vendor stack.
     hopper_fill: tuple[HopperFill | None, HopperFill | None]
-    #: Kibble's own bowl-fullness estimate, computed on-device from the camera by the same
-    #: vendor vision model the feeder itself uses -- the vendor only runs that model while its
-    #: cloud session is up (kibble docs/34), so this is the only reading that exists with the
-    #: cloud disabled. `(percent, frame_unix)`: the frame's own timestamp, i.e. when the bowl
-    #: actually looked like that.
-    bowl_fill_local: tuple[int | None, int | None]
     event_counter: int
     # Agent-process forensics, not device data: kibbled keeps these in tmpfs (`health.rs`), so
     # they reset to a single start on a feeder reboot. A count that climbs without a reboot is
@@ -227,9 +210,7 @@ class FeederState:
     def from_json(cls, data: dict[str, Any]) -> FeederState:
         hopper_empty = data.get("hopper_empty") or [None, None]
         hopper_level = data.get("hopper_level") or [None, None]
-        local = data.get("bowl_fill_local") or [None, None]
         fill_1, fill_2 = data.get("hopper_fill") or (None, None)
-        local_frame = data.get("bowl_fill_local_frame_unix")
         # `kibbled_last_exit_code` is null on a first, clean start -- a real 0 means "the
         # previous run exited successfully", which is a different fact, so neither collapses
         # into the other via `or`.
@@ -243,7 +224,7 @@ class FeederState:
             desiccant_days=int(data.get("desiccant_days") or 0),
             feeding=bool(data.get("feeding")),
             eating=bool(data.get("eating")),
-            bowl_fill=data.get("bowl_fill"),
+            bowl_portions=data.get("bowl_portions"),
             bowl_empty=data.get("bowl_empty"),
             bowl_occluded=bool(data.get("bowl_occluded")),
             hopper_empty=(
@@ -253,10 +234,6 @@ class FeederState:
             hopper_level=(
                 hopper_level[0] if len(hopper_level) > 0 else None,
                 hopper_level[1] if len(hopper_level) > 1 else None,
-            ),
-            bowl_fill_local=(
-                local[0],
-                int(local_frame) if isinstance(local_frame, (int, float)) else None,
             ),
             hopper_fill=(
                 HopperFill.from_json(fill_1) if fill_1 else None,
@@ -862,12 +839,9 @@ class KibbleClient:
         `None` instead of falling into the empty-object substitution below, which exists only
         to normalise the routes that are genuinely always an object.
 
-        `busy_error`: which typed error a 409 raises. Defaults to `KibbleSpeakerBusyError` --
-        the speaker's exclusive-owner arbitration, on exactly `/speak` and
-        `/clips/<name>/play`. `calibration_action` passes `KibbleCalibrationBusyError`
-        instead: `POST /calibration`'s `point` action 409s for a completely unrelated reason
-        (an animal is over the bowl right now), and the two "busy, retry" conditions need to
-        stay tellable apart so a caller can show the right message for each."""
+        `busy_error`/`busy_status`: which typed error which status raises. Defaults to
+        `KibbleSpeakerBusyError` on 409 -- the speaker's exclusive-owner arbitration, on exactly
+        `/speak` and `/clips/<name>/play`. `/cue` passes its own cooldown error on 429."""
         async with self._lock:
             try:
                 async with self._session.request(
@@ -893,12 +867,11 @@ class KibbleClient:
                     body = await resp.json(content_type=None)
                     if resp.status >= 400:
                         detail = body.get("error", body) if isinstance(body, dict) else body
-                        # A 409 here is always some exclusive-resource arbitration rejecting a
-                        # write outright: the speaker's owner lock (`audioout.rs`'s
-                        # `SpeakerOwner`, on exactly `/speak` and `/clips/<name>/play`) by
-                        # default, or -- via `busy_error` -- `/calibration`'s "an animal is
-                        # over the bowl right now" refusal. Distinct from every other rejected
-                        # write so a caller can tell "busy, retry" from "malformed request".
+                        # `busy_status` is a resource rejecting a write for now: the speaker's
+                        # owner lock (`audioout.rs`'s `SpeakerOwner`, on exactly `/speak` and
+                        # `/clips/<name>/play`) by default, or -- via `busy_error` -- `/cue`'s
+                        # cooldown. Distinct from every other rejected write so a caller can
+                        # tell "busy, retry" from "malformed request".
                         if resp.status == busy_status:
                             raise busy_error(str(detail))
                         raise KibbleError(str(detail))
@@ -1256,49 +1229,6 @@ class KibbleClient:
         body = await self._request("POST", "/vision", {"bowl_roi": bowl_roi})
         roi = body.get("bowl_roi")
         return [float(v) for v in roi] if isinstance(roi, list) else bowl_roi
-
-    async def calibration(self) -> dict:
-        """`GET /calibration`: both hoppers' bowl-fill calibration curves (LibreFeed-only --
-        `not_found_is_missing`, since this route is even newer than `/vision/last` and an
-        agent old enough to predate it 404s exactly the same way). Returned as the agent's raw
-        JSON (`{"hoppers": [hopper_or_null, hopper_or_null]}`) rather than a parsed dataclass:
-        `coordinator.py` caches it verbatim on `KibbleData.calibration`, and both the card
-        (`websocket.py`'s `kibble/calibration`) and the per-hopper sensors (`sensor.py`) read
-        it as plain JSON, so there is no intermediate Python shape anything here benefits
-        from -- unlike, say, `FeederState`, nothing needs to combine this with other fields or
-        recompute a derived value more than once per poll."""
-        return await self._request("GET", "/calibration", not_found_is_missing=True)
-
-    async def calibration_action(self, action: str, hopper: int, **fields: Any) -> dict:
-        """`POST /calibration`: one step of the bowl-fill calibration wizard --
-        `action="begin"` starts a fresh curve for `hopper` (discarding any previous one,
-        optional `note`), `action="point"` records the bowl's *current* vision score at
-        `portions` dispensed so far, `action="full"` marks an already-recorded `portions` as
-        the full point, `action="inherit"` copies the other hopper's finished curve
-        (`fields["from"]`), and `action="clear"` forgets this hopper's calibration outright.
-        `fields` passes straight through into the JSON body alongside `action`/`hopper` --
-        deliberately generic rather than one keyword per action, since the five actions above
-        share almost no fields and the agent itself is the single source of truth for which
-        combination a given `action` needs (400s for a wrong one, same as every other write
-        here).
-
-        This method -- and everything upstream of it, `coordinator.py`'s
-        `async_calibration_action` and `websocket.py`'s `kibble/calibration/action` -- never
-        dispenses food. Every `point` reading is of whatever the operator already put in the
-        bowl with their own, separate, deliberate `kibble.feed`/feed-control action; a
-        calibration step only ever reads the vision score or writes bookkeeping about it.
-
-        Raises `KibbleCalibrationBusyError` (409) if an animal is over the bowl right now --
-        `point`'s own refusal to record a reading taken through a cat, distinct from
-        `KibbleSpeakerBusyError`'s completely unrelated 409 (see `_request`'s `busy_error`). A
-        404 here is a real failure (an agent old enough to predate this route), not passed
-        `not_found_is_missing`: unlike the `GET` above, a deliberate wizard action that finds
-        no route to act on is not an optional read to quietly fall back on -- same reasoning
-        as `set_led`/`set_desiccant`."""
-        payload: dict[str, Any] = {"action": action, "hopper": hopper, **fields}
-        return await self._request(
-            "POST", "/calibration", payload, busy_error=KibbleCalibrationBusyError
-        )
 
     async def fountain_command(
         self, action: str, payload: dict[str, Any] | None = None

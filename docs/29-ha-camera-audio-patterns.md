@@ -253,7 +253,7 @@ Reduce 51 entities to curated set with `entity_registry_enabled_default=False` f
 
 **Rationale:** Users see too many sensors. Hide firmware, binary sensors, advanced number settings.
 
-**Target:** ~10 entities (camera, speaker, dispense button, bowl fill, desiccant, WiFi signal, online status).
+**Target:** ~10 entities (camera, speaker, dispense button, food in bowl, desiccant, WiFi signal, online status).
 
 ---
 

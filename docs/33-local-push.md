@@ -28,7 +28,7 @@ showed (§8). Against HA 2026.9.2. Every reference citation below was read in th
 | Poll cycle | 12 sequential GETs every 45 s | `coordinator.py:_fetch_all` |
 | Per-request latency, healthy | 0.6–1.5 s | `const.py` `DEFAULT_SCAN_INTERVAL` comment |
 | Cycle cost | 8–18 s of the feeder's single HTTP thread per 45 s (18–40 % duty) | same |
-| Fields that change without user action | `state.{feeding,bowl_fill,desiccant_days,track}`, `events`, `feeds`, `wifi.signal` | `coordinator.py` field map |
+| Fields that change without user action | `state.{feeding,bowl_portions,desiccant_days,track}`, `events`, `feeds`, `wifi.signal` | `coordinator.py` field map |
 | Fields that change only on our own write | `schedule`, `config`, `cloud.enabled`, `clips`, `cats`, `wifi.desired` | same |
 | Static | `serial`, `firmware`, `ble_firmware` | same |
 | Latency to HA for a device event | up to 45 s (+ cycle) | poll period |

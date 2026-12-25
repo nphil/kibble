@@ -1,5 +1,8 @@
 # STUDY-bowl-fill.md — Refreshing the hopper-fill reading without the cloud (2026-09-17)
 
+> LibreFeed no longer uses the vendor's bowl model since 2026-12-25; `librefeed/docs/05-vision.md`
+> describes the current reader. This study is about the vendor firmware.
+
 **Status: not wired as a live feature. One genuine, disassembly-proven-safe lever was found and
 live-tested twice this session — `surplus_control` (`config_shm` offset 3880) — and both tests
 came back negative: it cannot bootstrap `BOWL_FILL_1` from the invalid state (proven statically

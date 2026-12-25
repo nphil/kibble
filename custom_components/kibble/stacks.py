@@ -172,10 +172,7 @@ ENTITY_STACKS: dict[tuple[Platform, str], frozenset[Stack]] = {
     # meaningfully unavailable; gate it like every other LibreFeed-only reading above.
     (Platform.SENSOR, "hopper_1_remaining"): _LIBREFEED_ONLY,
     (Platform.SENSOR, "hopper_2_remaining"): _LIBREFEED_ONLY,
-    # `GET /calibration` (`calibration.rs`) is a LibreFeed-only route, same footing as `/led`/
-    # `/desiccant` above -- kibbled has no bowl-fill calibration concept at all.
-    (Platform.SENSOR, "bowl_fill_calibration_hopper_1"): _LIBREFEED_ONLY,
-    (Platform.SENSOR, "bowl_fill_calibration_hopper_2"): _LIBREFEED_ONLY,
+    (Platform.SENSOR, "bowl_portions"): _LIBREFEED_ONLY,  # the vendor stack reads no portions
 }
 
 

@@ -97,8 +97,6 @@ def _all_facts() -> list[EntityFact]:
         facts.append(_fact_from_description("sensor", desc))
     for desc in sensor.SETTING_SENSORS:
         facts.append(_fact_from_description("sensor", desc))
-    for desc in sensor.CALIBRATION_SENSORS:
-        facts.append(_fact_from_description("sensor", desc))
     for desc in binary_sensor.HOPPER_EMPTY_SENSORS:
         facts.append(_fact_from_description("binary_sensor", desc))
     for desc in binary_sensor.FOUNTAIN_BINARY_SENSORS:
@@ -206,14 +204,6 @@ _ENABLED_BY_DEFAULT_EXCEPTIONS = {
     "select.wifi (KibbleWifiSelect)": (
         "Nphil asked for the Wi-Fi network picker to stay visible, in the Configuration card "
         "(a set-once setting, not a control); documented in select.py's KibbleWifiSelect"
-    ),
-    "sensor.bowl_fill_calibration_hopper_1": (
-        "whether hopper 1's bowl-fill score is calibrated decides if bowl readings mean "
-        "anything; a Diagnostic-card fact that stays enabled; documented in sensor.py's "
-        "CALIBRATION_SENSORS comment"
-    ),
-    "sensor.bowl_fill_calibration_hopper_2": (
-        "same as hopper 1; documented in sensor.py's CALIBRATION_SENSORS comment"
     ),
 }
 

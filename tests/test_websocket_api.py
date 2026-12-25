@@ -2,7 +2,7 @@
 `connection`/`hass`/`msg` objects, covering entry_id resolution, the WS-level input validation
 each command's own schema declares, and response shapes for `kibble/timeline`,
 `kibble/timeline/subscribe`, `kibble/event`, `kibble/label`, `kibble/review/photos`,
-`kibble/learning`(+`subscribe`), `kibble/cats` (+`add`/`delete`), `kibble/training`(+`remove`), and the pre-existing vision/calibration
+`kibble/learning`(+`subscribe`), `kibble/cats` (+`add`/`delete`), `kibble/training`(+`remove`), and the pre-existing vision
 commands (unrelated to the AI pipeline, unchanged).
 
 Every command reads/writes through `coordinator.store`/`coordinator.engine` -- stubbed here as
@@ -31,12 +31,11 @@ from unittest.mock import AsyncMock, Mock, call
 import pytest
 from homeassistant.components import websocket_api
 from homeassistant.config_entries import ConfigEntryState
-from kibble.api import KibbleCalibrationBusyError, KibbleConnectionError, KibbleError, VisionAreas
+from kibble.api import KibbleConnectionError, KibbleError, VisionAreas
 from kibble.const import DOMAIN
 from kibble.store import CatStats, DeviceIdentitySummary
 from kibble.websocket import (
     ERR_AGENT_REJECTED,
-    ERR_CALIBRATION_BUSY,
     ERR_FEEDER_UNREACHABLE,
     ERR_NOT_FOUND,
     _feed_view,
@@ -45,8 +44,6 @@ from kibble.websocket import (
     ws_cats,
     ws_cats_add,
     ws_cats_delete,
-    ws_calibration,
-    ws_calibration_action,
     ws_event,
     ws_label,
     ws_learning,
@@ -96,7 +93,6 @@ def _fake_coordinator(
     client=None,
     identity: DeviceIdentitySummary | None = None,
     retention_days: int = 14,
-    async_calibration_action=None,
     single_hopper: bool = False,
     hopper_food=None,
     learning=None,
@@ -113,13 +109,11 @@ def _fake_coordinator(
         client=client if client is not None else AsyncMock(),
         data=SimpleNamespace(
             identity=identity if identity is not None else DeviceIdentitySummary.empty(),
-            calibration=None,
         ),
         async_refresh_identity_snapshot=AsyncMock(),
         async_schedule_identity_refresh=Mock(),
         async_device_spool=AsyncMock(return_value=device_spool),
         learning=learning,
-        async_calibration_action=async_calibration_action if async_calibration_action is not None else AsyncMock(),
         retention_cutoff=Mock(return_value=1_700_000_000),
         retention_days=Mock(return_value=retention_days),
         single_hopper=single_hopper,
@@ -1184,7 +1178,7 @@ async def test_ws_training_remove_with_a_real_removal_answers_and_schedules_one_
     engine.async_reclassify_unreviewed.assert_not_called()
 
 
-# --- kibble/vision/last, kibble/vision/areas(/set), kibble/calibration(/action) -----------------
+# --- kibble/vision/last, kibble/vision/areas(/set) ----------------------------------------------
 # Unrelated to the AI pipeline; unchanged contract, kept as regression coverage.
 
 
@@ -1347,57 +1341,6 @@ async def test_ws_vision_bowl_set_maps_rejection_to_agent_rejected() -> None:
 
     connection.send_error.assert_called_once_with(43, ERR_AGENT_REJECTED, "bad roi")
     connection.send_result.assert_not_called()
-
-
-async def test_ws_calibration_action_forwards_optional_fields_only_when_present() -> None:
-    action = AsyncMock(return_value={"source": "measured"})
-    coordinator = _fake_coordinator(async_calibration_action=action)
-    hass = _fake_hass(_fake_entry(coordinator))
-    connection = _fake_connection()
-
-    await ws_calibration_action.__wrapped__(
-        hass, connection, {"id": 29, "entry_id": "e1", "hopper": 0, "action": "point", "portions": 1}
-    )
-
-    action.assert_awaited_once_with("point", 0, portions=1)
-    connection.send_result.assert_called_once_with(29, {"source": "measured"})
-
-
-async def test_ws_calibration_action_maps_a_busy_bowl_to_calibration_busy_not_agent_rejected() -> None:
-    action = AsyncMock(side_effect=KibbleCalibrationBusyError("an animal is over the bowl"))
-    coordinator = _fake_coordinator(async_calibration_action=action)
-    hass = _fake_hass(_fake_entry(coordinator))
-    connection = _fake_connection()
-
-    await ws_calibration_action.__wrapped__(
-        hass, connection, {"id": 30, "entry_id": "e1", "hopper": 0, "action": "point", "portions": 1}
-    )
-
-    connection.send_error.assert_called_once_with(30, ERR_CALIBRATION_BUSY, "an animal is over the bowl")
-    connection.send_result.assert_not_called()
-
-
-async def test_ws_calibration_sends_the_coordinators_already_polled_data_unchanged() -> None:
-    coordinator = _fake_coordinator()
-    coordinator.data.calibration = {"hoppers": [{"source": "measured"}]}
-    hass = _fake_hass(_fake_entry(coordinator))
-    connection = _fake_connection()
-
-    await ws_calibration.__wrapped__(hass, connection, {"id": 31, "entry_id": "e1"})
-
-    connection.send_result.assert_called_once_with(31, coordinator.data.calibration)
-
-
-async def test_ws_calibration_falls_back_to_two_null_hoppers_when_never_polled() -> None:
-    """`None` (an old agent, or the vendor stack) reports the same shape a fresh LibreFeed
-    daemon gives for two never-calibrated hoppers -- not a WS error."""
-    coordinator = _fake_coordinator()
-    hass = _fake_hass(_fake_entry(coordinator))
-    connection = _fake_connection()
-
-    await ws_calibration.__wrapped__(hass, connection, {"id": 32, "entry_id": "e1"})
-
-    connection.send_result.assert_called_once_with(32, {"hoppers": [None, None]})
 
 
 async def test_bowl_s_persisted_and_ws_household_stats_aggregates_feeder_and_fountain(tmp_path) -> None:

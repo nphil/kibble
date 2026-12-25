@@ -97,6 +97,15 @@ HOPPER_REMAINING_SENSORS: tuple[KibbleHopperRemainingDescription, ...] = (
 
 SENSORS: tuple[KibbleSensorDescription, ...] = (
     KibbleSensorDescription(
+        # What the feeder's camera reader sees in the bowl, in the unit it serves in.
+        key="bowl_portions",
+        translation_key="bowl_portions",
+        native_unit_of_measurement="portions",
+        state_class=SensorStateClass.MEASUREMENT,
+        suggested_display_precision=1,
+        value=lambda s: s.bowl_portions,
+    ),
+    KibbleSensorDescription(
         # Counted by the feeder from the level a person last gave it (docs/37-hopper-level.md);
         # the `_empty` binary sensors are its collapsed form.
         key="hopper_1_level",
@@ -178,39 +187,6 @@ SETTING_SENSORS: tuple[SensorEntityDescription, ...] = (
 )
 
 
-@dataclass(frozen=True, kw_only=True)
-class KibbleCalibrationDescription(SensorEntityDescription):
-    """A per-hopper bowl-fill calibration-state sensor and which slot of `GET /calibration`'s
-    `hoppers` array it reads."""
-
-    hopper: int
-
-
-CALIBRATION_STATES = ["measured", "inherited", "uncalibrated"]
-
-# `EntityCategory.DIAGNOSTIC` (it is a maintenance fact, so it belongs in the device page's
-# Diagnostic card, not among the day-to-day sensors) but still enabled by default: it decides
-# whether `bowl_fill`'s reading means anything for THIS hopper's food right now, and an
-# uncalibrated hopper silently makes every portion-based reading of it meaningless. Disabling
-# it would hide exactly the signal an operator needs right after setup or a food change.
-CALIBRATION_SENSORS: tuple[KibbleCalibrationDescription, ...] = (
-    KibbleCalibrationDescription(
-        key="bowl_fill_calibration_hopper_1",
-        translation_key="bowl_fill_calibration_hopper_1",
-        entity_category=EntityCategory.DIAGNOSTIC,
-        device_class=SensorDeviceClass.ENUM,
-        options=CALIBRATION_STATES,
-        hopper=0,
-    ),
-    KibbleCalibrationDescription(
-        key="bowl_fill_calibration_hopper_2",
-        translation_key="bowl_fill_calibration_hopper_2",
-        entity_category=EntityCategory.DIAGNOSTIC,
-        device_class=SensorDeviceClass.ENUM,
-        options=CALIBRATION_STATES,
-        hopper=1,
-    ),
-)
 
 
 async def async_setup_entry(
@@ -404,13 +380,12 @@ def _add_entities(
         _register_cat_sensors(entry, coordinator, async_add_entities)
         return
 
-    entities = [KibbleSensor(coordinator, d) for d in SENSORS]
-    entities.extend(KibbleSettingSensor(coordinator, d) for d in SETTING_SENSORS)
-    entities.extend(
-        KibbleCalibrationSensor(coordinator, d)
-        for d in CALIBRATION_SENSORS
+    entities = [
+        KibbleSensor(coordinator, d)
+        for d in SENSORS
         if applies_to(Platform.SENSOR, d.key, stack)
-    )
+    ]
+    entities.extend(KibbleSettingSensor(coordinator, d) for d in SETTING_SENSORS)
     entities.extend(
         KibbleHopperRemainingSensor(coordinator, d)
         for d in HOPPER_REMAINING_SENSORS
@@ -424,7 +399,6 @@ def _add_entities(
         ("schedule", KibbleScheduleSensor(coordinator)),
         ("schedule_card_state", KibbleScheduleCardStateSensor(coordinator)),
         ("next_feed", KibbleNextFeedSensor(coordinator)),
-        ("bowl_fill", KibbleBowlFillSensor(coordinator)),
         ("cloud_connection", KibbleCloudConnectionSensor(coordinator)),
         ("control_path", KibbleControlPathSensor(coordinator)),
         ("wifi_network", KibbleWifiNetworkSensor(coordinator)),
@@ -1222,125 +1196,3 @@ class KibbleAgentStartsSensor(KibbleEntity, SensorEntity):
         }
 
 
-# --- Bowl-fill calibration (LibreFeed-only) --------------------------------------------------
-
-
-def _calibration_state(hopper: dict[str, Any] | None) -> str:
-    """Classifies one hopper's `GET /calibration` entry (`coordinator.py`'s `KibbleData.
-    calibration`, the agent's raw `{"hoppers": [...]}` JSON) into this sensor's three-way
-    state.
-
-    `source` is either the literal string `"measured"` (this hopper recorded its own curve --
-    `begin` then one or more `point`s) or an object `{"inherited_from": N}` (copied wholesale
-    from hopper `N` via the `inherit` action) -- a parser that only checks `source ==
-    "measured"` and calls everything else "uncalibrated" silently mis-reports every inherited
-    hopper as never calibrated, exactly the bug this exists to avoid. `None` (the daemon's own
-    "this hopper has never been calibrated" marker) is `uncalibrated`."""
-    if hopper is None:
-        return "uncalibrated"
-    source = hopper.get("source")
-    if isinstance(source, dict) and "inherited_from" in source:
-        return "inherited"
-    return "measured"
-
-
-def _calibration_attributes(hopper: dict[str, Any] | None) -> dict[str, Any]:
-    """The wizard's own bookkeeping for one hopper -- empty while `hopper` is `None` (nothing
-    recorded yet, see `_calibration_state`)."""
-    if hopper is None:
-        return {}
-    return {
-        "full_portions": hopper.get("full_portions"),
-        "full_score": hopper.get("full_score"),
-        "points": len(hopper.get("points") or ()),
-        "measured_at": _iso_or_none(hopper.get("measured_at")),
-        "note": hopper.get("note"),
-    }
-
-
-class KibbleBowlFillSensor(KibbleEntity, SensorEntity):
-    """`bowl_fill`: the camera-measured reading when one exists, overridden by an immediate
-    post-feed projection (`bowl_fill.py`, `KibbleCoordinator.async_apply_bowl_fill_feed`) until
-    the next camera assessment supersedes it. Same `key`/unique id/unit/state class as the
-    entity this replaced (a bespoke class purely because the estimate override needs more logic
-    than the generic `KibbleSensorDescription.value` callable shape allows) -- no statistics are
-    orphaned by this change.
-
-    `source` is `"estimate"` while an unresolved post-feed projection is showing, else
-    `"measured"` for either underlying camera path (the vendor's own reading, or Kibble's local
-    fallback when the vendor's has gone stale -- see the module's old `bowl_fill` docstring in
-    git history for why that fallback exists); `measured_at` still rides along for the local
-    path specifically. `fill_per_portion`/`samples` are always `[hopper1, hopper2]`, regardless
-    of which bucket the current reading actually came from."""
-
-    _attr_native_unit_of_measurement = PERCENTAGE
-    _attr_state_class = SensorStateClass.MEASUREMENT
-    _attr_translation_key = "bowl_fill"
-
-    def __init__(self, coordinator: KibbleCoordinator) -> None:
-        super().__init__(coordinator, "bowl_fill")
-
-    def _fill_per_portion_attrs(self) -> dict[str, Any]:
-        fpp1, samples1 = self.coordinator.bowl_fill_per_portion("hopper1")
-        fpp2, samples2 = self.coordinator.bowl_fill_per_portion("hopper2")
-        return {"fill_per_portion": [round(fpp1, 2), round(fpp2, 2)], "samples": [samples1, samples2]}
-
-    @property
-    def native_value(self) -> int | None:
-        estimate = self.coordinator.bowl_fill_estimate
-        if estimate is not None:
-            return round(estimate[0])
-        state = self.coordinator.data.state
-        return state.bowl_fill if state.bowl_fill is not None else state.bowl_fill_local[0]
-
-    @property
-    def extra_state_attributes(self) -> dict[str, Any]:
-        estimate = self.coordinator.bowl_fill_estimate
-        if estimate is not None:
-            return {"source": "estimate", **estimate[1]}
-        state = self.coordinator.data.state
-        attrs: dict[str, Any] = {"source": "measured", **self._fill_per_portion_attrs()}
-        if state.bowl_fill is None:
-            attrs["measured_at"] = _iso_or_none(state.bowl_fill_local[1])
-        return attrs
-
-
-class KibbleCalibrationSensor(KibbleEntity, SensorEntity):
-    """Whether hopper `entity_description.hopper`'s bowl-fill vision score has been calibrated
-    against real dispensed portions -- `measured` (this hopper ran its own curve), `inherited`
-    (copied from the other hopper), or `uncalibrated` (never run). The calibration wizard
-    behind `websocket.py`'s `kibble/calibration`/`kibble/calibration/action` is the only thing
-    that ever changes this; nothing here dispenses or reads the bowl on its own.
-
-    Unavailable, not merely `uncalibrated`, when the whole route is missing (`GET
-    /calibration` 404ing -- the vendor stack, or a LibreFeed build old enough to predate it):
-    that is "we don't know", a materially different fact from "we asked and nothing is
-    recorded yet". Mirrors `button.py`'s `KibbleReplaceDesiccantButton.available`."""
-
-    entity_description: KibbleCalibrationDescription
-
-    def __init__(
-        self, coordinator: KibbleCoordinator, description: KibbleCalibrationDescription
-    ) -> None:
-        super().__init__(coordinator, description.key)
-        self.entity_description = description
-
-    def _hopper(self) -> dict[str, Any] | None:
-        calibration = self.coordinator.data.calibration
-        if calibration is None:
-            return None
-        hoppers = calibration.get("hoppers") or []
-        index = self.entity_description.hopper
-        return hoppers[index] if index < len(hoppers) else None
-
-    @property
-    def available(self) -> bool:
-        return super().available and self.coordinator.data.calibration is not None
-
-    @property
-    def native_value(self) -> str:
-        return _calibration_state(self._hopper())
-
-    @property
-    def extra_state_attributes(self) -> dict[str, Any]:
-        return _calibration_attributes(self._hopper())

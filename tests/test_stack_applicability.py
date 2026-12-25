@@ -58,7 +58,6 @@ def _fake_data(*, detected_stack: Stack | None, cats: tuple[str, ...] = ()) -> S
         detected_stack=detected_stack,
         led=None,
         desiccant=None,
-        calibration=None,
         wifi=WifiState.from_json({}),
         wifi_scan=(),
         clips=(),
@@ -154,8 +153,8 @@ def test_applies_to_a_librefeed_only_key_on_librefeed_is_true() -> None:
 
 
 def test_applies_to_an_unlisted_key_defaults_to_both() -> None:
-    assert applies_to(Platform.SENSOR, "bowl_fill", Stack.VENDOR) is True
-    assert applies_to(Platform.SENSOR, "bowl_fill", Stack.LIBREFEED) is True
+    assert applies_to(Platform.SENSOR, "hopper_1_level", Stack.VENDOR) is True
+    assert applies_to(Platform.SENSOR, "hopper_1_level", Stack.LIBREFEED) is True
 
 
 def test_applies_to_disambiguates_the_same_bare_key_on_different_platforms() -> None:
@@ -177,7 +176,7 @@ EXPECTED_VENDOR: dict[Platform, set[str]] = {
     Platform.BUTTON: {"feed", "feed_hopper_1", "feed_hopper_2", "cancel_feed", "feeder_clear_alerts"},
     Platform.EVENT: set(),
     Platform.SENSOR: {
-        "bowl_fill", "hopper_1_level", "hopper_2_level", "backup_battery_voltage", "desiccant_days", "firmware",
+        "hopper_1_level", "hopper_2_level", "backup_battery_voltage", "desiccant_days", "firmware",
         "ble_firmware", "factor1", "factor2", "schedule", "schedule_card_state", "next_feed",
         "cloud_connection", "control_path", "wifi", "wifi_signal", "last_seen_pet",
         "clips", "last_detection", "detections_today", "recognition", "learning",

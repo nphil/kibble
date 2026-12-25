@@ -48,7 +48,7 @@ if TYPE_CHECKING:
 
 _LOGGER = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 18
+SCHEMA_VERSION = 19
 
 #: The id prefix the backup stack's own scheduler (`kibbled`) gives the feeds it runs. The feeder
 #: controller logs each of those dispenses itself too, stamped by its own clock -- which the
@@ -808,10 +808,6 @@ class _SyncStore:
             self._migrate_v10()
         if old_version < 12:
             self._backfill_sample_scenes()
-        if old_version < 16:
-            # Schema version 16: the hourly purge/re-ingest bug (fixed in 0.30.8) fed old feeds
-            # into the bowl-fill learning as fresh dispenses; start the learned rates over once.
-            self.conn.execute("DELETE FROM meta WHERE key LIKE 'bowl_fill_per_portion:%'")
         if old_version < 17:
             # Schema version 17: while the feeder ran the vendor stack (a fallback from LibreFeed)
             # its id-less `/events` rows leaked into the timeline.
@@ -821,6 +817,10 @@ class _SyncStore:
             # backup stack ran. (17 looked for it too, but compared the amounts exactly, and the
             # copy says "0 portions" where its twin says "unknown".)
             self.remove_vendor_clock_copies()
+        if old_version < 19:
+            # Schema version 19: the feeder counts the food in its bowl itself; the per-hopper
+            # rates that estimated it here are gone.
+            self.conn.execute("DELETE FROM meta WHERE key LIKE 'bowl_fill_per_portion:%'")
         if row is None:
             self.conn.execute(
                 "INSERT INTO meta(key, value) VALUES ('schema_version', ?)", (str(SCHEMA_VERSION),)
@@ -1629,40 +1629,11 @@ class _SyncStore:
         row = self.conn.execute("SELECT before, after FROM feeds WHERE uid=?", (uid,)).fetchone()
         return dict(row) if row is not None else None
 
-    # --- bowl-fill estimate learning (bowl_fill.py) -----------------------------------------
-
-    def get_bowl_fill_learning(self, bucket: str) -> tuple[float, int] | None:
-        """The learned `(fill_per_portion, samples)` for one hopper bucket
-        (`"hopper1"`/`"hopper2"`), or `None` if that bucket has never learned a real sample --
-        stored in the generic `meta` table rather than a dedicated table, since it is exactly
-        the same shape of small, keyed, rarely-written value `schema_version` already lives in
-        there as. A row whose value fails to parse (a hand-edited or corrupted database) is
-        treated the same as no row at all, never as a crash."""
-        row = self.conn.execute(
-            "SELECT value FROM meta WHERE key=?", (f"bowl_fill_per_portion:{bucket}",)
-        ).fetchone()
-        if row is None:
-            return None
-        try:
-            fpp_text, samples_text = row["value"].split(",", 1)
-            return (float(fpp_text), int(samples_text))
-        except (ValueError, IndexError):
-            return None
-
-    def set_bowl_fill_learning(self, bucket: str, fill_per_portion: float, samples: int) -> None:
-        self.conn.execute(
-            "INSERT INTO meta(key, value) VALUES (?, ?) "
-            "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-            (f"bowl_fill_per_portion:{bucket}", f"{fill_per_portion!r},{samples}"),
-        )
-        self.conn.commit()
-
     # --- feeder alerts (alerts.py) -----------------------------------------------------------
 
     def get_alert_state(self) -> dict[str, Any]:
         """The alert module's small durable record (`alerts.AlertState`): the same kind of
-        keyed value `bowl_fill_per_portion:*` is, kept in `meta`. An unreadable value counts as
-        none."""
+        keyed value `schema_version` is, kept in `meta`. An unreadable value counts as none."""
         row = self.conn.execute("SELECT value FROM meta WHERE key='alerts_state'").fetchone()
         if row is None:
             return {}
@@ -4586,12 +4557,6 @@ class KibbleStore:
 
     async def async_remove_vendor_clock_copies(self) -> int:
         return await self._run(self._sync.remove_vendor_clock_copies)
-
-    async def async_get_bowl_fill_learning(self, bucket: str) -> tuple[float, int] | None:
-        return await self._run(self._sync.get_bowl_fill_learning, bucket)
-
-    async def async_set_bowl_fill_learning(self, bucket: str, fill_per_portion: float, samples: int) -> None:
-        await self._run(lambda: self._sync.set_bowl_fill_learning(bucket, fill_per_portion, samples))
 
     async def async_get_alert_state(self) -> dict[str, Any]:
         return await self._run(self._sync.get_alert_state)

@@ -85,7 +85,7 @@ DEFAULT_RTSP_PATH = "/sub"
 # cycle of ~12 calls is 8-18s of honest work. A 10s interval therefore started a new cycle
 # before the previous one could finish -- cycles overlapped, queued behind each other, timed
 # out, and every entity went unavailable on a device that was answering fine. 45s is comfortably
-# longer than the worst measured cycle, and nothing here (bowl fill, desiccant days, cached
+# longer than the worst measured cycle, and nothing here (food in the bowl, desiccant days, cached
 # schedule) changes meaningfully faster than that.
 DEFAULT_SCAN_INTERVAL = 45
 
@@ -271,12 +271,13 @@ MAX_SENSITIVITY = 100
 MIN_DETECT_INTERVAL_S = 0
 MAX_DETECT_INTERVAL_S = 300
 
-# `surplus_standard`'s own writable range -- LibreFeed's `/config` contract: a bowl-fill
-# percentage (0-100) above which food counts as "leftover". This is LibreFeed's own defined
-# semantics, not vendor parity: the vendor's `surplusControl`/`surplusStandard` fields were
-# never recovered with confidence (`kibble/docs/07-config.md`), and a later study
-# (`34-bowl-fill-surplus.md`) found their real on-device meaning is an unrelated BLE-report
-# throttle, not a feed-skip threshold.
+# `surplus_standard`'s own writable range -- LibreFeed's `/config` contract: the percent
+# (0-100) OF THE MEAL ABOUT TO BE SERVED that is still in the bowl, above which food counts as
+# "leftover" (at 60, a 6-portion meal is left over while more than 3.6 portions are in the
+# bowl). This is LibreFeed's own defined semantics, not vendor parity: the vendor's
+# `surplusControl`/`surplusStandard` fields were never recovered with confidence
+# (`kibble/docs/07-config.md`), and a later study (`34-bowl-fill-surplus.md`) found their real
+# on-device meaning is an unrelated BLE-report throttle, not a feed-skip threshold.
 MIN_SURPLUS_STANDARD = 0
 MAX_SURPLUS_STANDARD = 100
 

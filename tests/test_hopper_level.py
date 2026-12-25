@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock
 import pytest
 from kibble.api import FeederState, HopperFill, KibbleClient
 from kibble.coordinator import KibbleCoordinator
-from kibble.sensor import HOPPER_REMAINING_SENSORS, KibbleHopperRemainingSensor
+from kibble.sensor import HOPPER_REMAINING_SENSORS, SENSORS, KibbleHopperRemainingSensor
 
 FILL = {
     "at": 1798003320,
@@ -46,6 +46,15 @@ def test_a_reported_hopper_shows_portions_left_and_what_they_are_counted_from() 
         "capacity": 125,
         "capacity_learned": False,
     }
+
+
+@pytest.mark.parametrize(
+    ("state", "portions"), [({"bowl_portions": 3.4}, 3.4), ({"bowl_portions": 0.0}, 0.0), ({"bowl_portions": None}, None), ({}, None)]
+)
+def test_the_food_in_the_bowl_is_read_in_portions(state: dict[str, Any], portions: float | None) -> None:
+    description = next(d for d in SENSORS if d.key == "bowl_portions")
+    assert description.value(FeederState.from_json(state)) == portions
+    assert description.native_unit_of_measurement == "portions"
 
 
 @pytest.mark.parametrize("state", [{}, {"hopper_fill": None}, {"hopper_fill": [None, None]}])

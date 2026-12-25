@@ -137,9 +137,8 @@ Retention option (options flow): 7, 14, 30 or 90 days, default 14. Runs at start
 Deletes events, their samples and their media older than the cutoff, except samples that were
 copied into training. Guard: if `media/` exceeds 2 GiB, delete the oldest days until under 90%
 of the cap. Feeds older than the cutoff are skipped by the ingest loop (the device keeps them longer
-than HA, and the hourly purge would otherwise re-insert them as new), and `async_apply_bowl_fill_feed`
-ignores a feed older than `bowl_fill.EXPIRE_SECONDS`. Schema v16 (0.30.8) deletes the learned
-bowl-fill rates once (`meta` rows `bowl_fill_per_portion:*`), because the old re-ingest polluted them.
+than HA, and the hourly purge would otherwise re-insert them as new). Schema v19 deletes the `meta`
+rows of the per-hopper bowl estimate older versions kept; the feeder counts its bowl itself.
 Schema v17 (0.30.11) removes what the vendor-stack fallback of 2026-12-15 left in the timeline: id-less
 event rows (`device_event_id` 0, no cat/picture/photo/clip/review/sample/children) and the 12-hours-early
 `kibble-sched-*` feed row whose LibreFeed twin exists. Only vendor-stack `/events` rows have no event id

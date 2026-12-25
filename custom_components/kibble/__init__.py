@@ -443,6 +443,32 @@ def _peer_coordinators(hass: HomeAssistant, entry_id: str) -> list[KibbleCoordin
     return peers
 
 
+#: Unique-id suffixes of sensors that no longer exist (1.1 -> 1.2): the vendor bowl score and the
+#: per-hopper calibration states built on it.
+_REMOVED_SENSOR_SUFFIXES = (
+    "_bowl_fill",
+    "_bowl_fill_calibration_hopper_1",
+    "_bowl_fill_calibration_hopper_2",
+)
+
+
+async def async_migrate_entry(hass: HomeAssistant, entry: KibbleConfigEntry) -> bool:
+    """Runs once per entry, only when its stored version is older than `config_flow.py`'s:
+    removes the registry entries of removed sensors, which would otherwise stay "unavailable"
+    for ever."""
+    if entry.version > 1:
+        return False
+    if entry.minor_version < 2:
+        registry = er.async_get(hass)
+        for entity in er.async_entries_for_config_entry(registry, entry.entry_id):
+            if entity.domain == Platform.SENSOR and entity.unique_id.endswith(
+                _REMOVED_SENSOR_SUFFIXES
+            ):
+                registry.async_remove(entity.entity_id)
+        hass.config_entries.async_update_entry(entry, minor_version=2)
+    return True
+
+
 async def async_setup_entry(hass: HomeAssistant, entry: KibbleConfigEntry) -> bool:
     """Set up one feeder, returning within `SETUP_BUDGET_SECONDS` however the feeder is doing --
     and without waiting for the feeder at all while Home Assistant itself is starting.

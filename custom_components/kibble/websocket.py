@@ -23,10 +23,9 @@ identity snapshot (`KibbleCoordinator.async_schedule_identity_refresh`) so entit
 subscribers see the result the same way an ingest pass would. `kibble/cats/add` and
 `kibble/cats/delete` do the same, awaited.
 
-`kibble/vision/last`, `kibble/vision/areas(/set)`, `kibble/calibration(/action)` are unrelated
-to the AI pipeline and unchanged: every command takes `entry_id`; `_resolve_coordinator` is the
-one place that turns a bad one into the right WS error instead of four copies of the same
-lookup.
+`kibble/vision/last` and `kibble/vision/areas(/set)` are unrelated to the AI pipeline. Every
+command takes `entry_id`; `_resolve_coordinator` is the one place that turns a bad one into the
+right WS error instead of a copy of the same lookup in each.
 """
 
 from __future__ import annotations
@@ -40,7 +39,7 @@ from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.util import dt as dt_util
 
-from .api import KibbleCalibrationBusyError, KibbleConnectionError, KibbleError, KibbleNotFoundError
+from .api import KibbleConnectionError, KibbleError, KibbleNotFoundError
 from .const import DOMAIN
 from .coordinator import KibbleCoordinator
 
@@ -58,10 +57,6 @@ ERR_FEEDER_UNREACHABLE = "feeder_unreachable"
 ERR_NOT_FOUND = "not_found"
 # Any other write rejected outright (bad label value, empty uids list, ...).
 ERR_AGENT_REJECTED = "agent_rejected"
-# An animal is over the bowl right now (`KibbleCalibrationBusyError`, `POST /calibration`'s own
-# 409 on the `point` action) -- distinct from `agent_rejected` so the calibration wizard can say
-# "wait for the bowl to clear" instead of a generic failure.
-ERR_CALIBRATION_BUSY = "calibration_busy"
 
 
 @callback
@@ -94,12 +89,10 @@ def _resolve_coordinator(
 def _send_agent_error(
     connection: websocket_api.ActiveConnection, msg_id: int, err: KibbleError
 ) -> None:
-    """Maps a `KibbleError` from a live device call (`kibble/cats`'s spool read, calibration)
-    to the right WS error code."""
+    """Maps a `KibbleError` from a live device call (`kibble/cats`'s spool read, a vision zone
+    write) to the right WS error code."""
     if isinstance(err, KibbleConnectionError):
         connection.send_error(msg_id, ERR_FEEDER_UNREACHABLE, str(err))
-    elif isinstance(err, KibbleCalibrationBusyError):
-        connection.send_error(msg_id, ERR_CALIBRATION_BUSY, str(err))
     else:
         connection.send_error(msg_id, ERR_AGENT_REJECTED, str(err))
 
@@ -199,7 +192,7 @@ def ws_timeline_subscribe(
     Fires whenever the coordinator's data updates (an ingest pass, a label, a cats/training
     mutation -- see `KibbleCoordinator.async_refresh_identity_snapshot`), but only actually
     sends when the first page's contents differ from what was last sent, so a coordinator
-    update with nothing to do with the timeline (a `bowl_fill` tick) sends nothing. The check
+    update with nothing to do with the timeline (a `bowl_portions` tick) sends nothing. The check
     itself is async (a store read), so the sync coordinator-listener callback schedules it as a
     background task rather than blocking; a check already in flight absorbs any update that
     lands while it runs, since it will see the latest state once it resolves.
@@ -733,8 +726,7 @@ async def ws_training_remove(
         coordinator.async_schedule_identity_refresh()
 
 
-# --- kibble/vision/last, kibble/vision/areas(/set), kibble/vision/bowl(/set),
-# kibble/calibration(/action) -------------------------------------------------------------------
+# --- kibble/vision/last, kibble/vision/areas(/set), kibble/vision/bowl(/set) -----------------------
 # Unrelated to the AI pipeline; unchanged except that `vision/areas` dropped its unused
 # "include" side (see `kibble-detection-areas-dialog.ts`'s header) and gained a `vision/bowl`
 # sibling for the daemon's separate, previously card-invisible `bowl_roi`.
@@ -875,71 +867,6 @@ async def ws_vision_bowl_set(
         _send_agent_error(connection, msg["id"], err)
         return
     connection.send_result(msg["id"], {"bowl_roi": bowl_roi})
-
-
-@websocket_api.websocket_command(
-    {vol.Required("type"): "kibble/calibration", vol.Required("entry_id"): str}
-)
-@websocket_api.async_response
-async def ws_calibration(
-    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
-) -> None:
-    """`GET /calibration` straight off the coordinator's already-polled `KibbleData.
-    calibration` -- small, and changed only by the wizard's own actions rather than on the
-    device's own clock, so this reads the poll cache rather than fetching on demand.
-
-    `None` (an agent old enough to predate this route, or the vendor stack) reports as the same
-    `{"hoppers": [null, null]}` shape a fresh LibreFeed daemon gives for two hoppers it has
-    never calibrated -- the wizard has nothing to draw either way, so this is not a WS error
-    like a real connection failure would be."""
-    coordinator = _resolve_coordinator(hass, connection, msg)
-    if coordinator is None:
-        return
-    calibration = coordinator.data.calibration
-    connection.send_result(
-        msg["id"], calibration if calibration is not None else {"hoppers": [None, None]}
-    )
-
-
-@websocket_api.websocket_command(
-    {
-        vol.Required("type"): "kibble/calibration/action",
-        vol.Required("entry_id"): str,
-        vol.Required("action"): str,
-        vol.Required("hopper"): int,
-        vol.Optional("portions"): int,
-        vol.Optional("from"): int,
-        vol.Optional("note"): str,
-    }
-)
-@websocket_api.async_response
-async def ws_calibration_action(
-    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
-) -> None:
-    """One calibration-wizard step (`action` is `begin`/`point`/`full`/`inherit`/`clear`),
-    forwarded to `POST /calibration` via `KibbleCoordinator.async_calibration_action` (which
-    refreshes immediately on success, so the follow-up `kibble/calibration` read every wizard
-    step makes never sees a stale curve -- see that method's own docstring). `portions`/`from`/
-    `note` are forwarded exactly when `msg` carries them; the daemon itself validates which
-    fields a given `action` needs and 400s for a wrong combination, the same trust-the-agent
-    shape `set_led`/`set_desiccant` already use rather than re-validating here.
-
-    `KibbleCalibrationBusyError` (409, an animal is over the bowl right now) maps to its own
-    `calibration_busy` WS error via `_send_agent_error`, distinct from a generic
-    `agent_rejected` so the wizard can tell "wait and retry" from "that step was wrong".
-
-    Never dispenses anything: the operator's own feed control/app already put whatever is in
-    the bowl there before calling this -- see `api.py`'s `calibration_action` docstring."""
-    coordinator = _resolve_coordinator(hass, connection, msg)
-    if coordinator is None:
-        return
-    fields = {key: msg[key] for key in ("portions", "from", "note") if key in msg}
-    try:
-        result = await coordinator.async_calibration_action(msg["action"], msg["hopper"], **fields)
-    except KibbleError as err:
-        _send_agent_error(connection, msg["id"], err)
-        return
-    connection.send_result(msg["id"], result)
 
 
 @websocket_api.websocket_command(
@@ -1085,6 +1012,4 @@ def async_setup_websocket_api(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_vision_bowl)
     websocket_api.async_register_command(hass, ws_vision_bowl_set)
     websocket_api.async_register_command(hass, ws_vision_last)
-    websocket_api.async_register_command(hass, ws_calibration)
-    websocket_api.async_register_command(hass, ws_calibration_action)
     websocket_api.async_register_command(hass, ws_household_stats)

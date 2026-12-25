@@ -658,7 +658,6 @@ def test_fountain_sensor_sections_and_new_percent_sensors() -> None:
         assert desc.device_class is None
     assert getattr(sensor.KibbleScheduleCardStateSensor, "__attr_entity_category") == EntityCategory.DIAGNOSTIC
     assert getattr(sensor.KibbleScheduleCardStateSensor, "__attr_entity_registry_enabled_default") is False
-    assert all(d.entity_category == EntityCategory.DIAGNOSTIC for d in sensor.CALIBRATION_SENSORS)
 
     state = fountain.FountainState.from_raw({"clean_percent": 61, "waste_percent": 12})
     pct = {d.key: d for d in sensor.FOUNTAIN_SENSORS if d.key.endswith("_percent")}

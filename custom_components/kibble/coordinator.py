@@ -51,7 +51,7 @@ This coordinator now tells "the last poll failed" apart from "the feeder is down
   and twos are this device's ordinary noise floor at a 10s poll interval, not an outage; three in
   a row is ~30s with *zero* successful contact despite three independent attempts, long enough
   that "busy" stops being the more likely explanation than "down". For a cat feeder specifically
-  this is the right trade: bowl-fill percentage, Wi-Fi signal, the cached schedule and so on do
+  this is the right trade: food in the bowl, Wi-Fi signal, the cached schedule and so on do
   not go stale in a way that matters over one or two 10s ticks, and showing a slightly-old value
   is far less disruptive than every entity blanking out and back while someone is looking at the
   dashboard. `feeding` -- the one field that changes on human timescales, mid-dispense -- is the
@@ -176,7 +176,6 @@ from .api import (
     WifiState,
 )
 from .ble_fallback import async_feed_with_fallback
-from . import bowl_fill
 from .const import (
     CONF_BLE_ADDRESS,
     CONF_ENABLE_SCHEDULE_WRITES,
@@ -278,8 +277,7 @@ class KibbleData:
     running (`GET /mode`; `None` on an agent old enough not to have that route -- see
     `_fetch_all`), the current Wi-Fi association plus a fresh scan (`agent/src/wifi.rs`),
     every stored audio clip, every before/after dish-snapshot record (`agent/src/
-    feed_capture.rs`), every onboard visit/eat track, and each hopper's bowl-fill calibration
-    curve (`GET /calibration`, LibreFeed-only -- see `calibration` below).
+    feed_capture.rs`) and every onboard visit/eat track.
 
     `identity` is not part of the poll at all: it is HA's own identity engine's read of the
     store (`store.identity_summary`), pushed in by `KibbleCoordinator.
@@ -306,14 +304,6 @@ class KibbleData:
     #: equivalent counter is cloud-set, not agent-served; see `button.py`'s
     #: `KibbleReplaceDesiccantButton.available`).
     desiccant: DesiccantState | None = None
-    #: Both hoppers' bowl-fill calibration curves, as the agent's raw JSON (`{"hoppers":
-    #: [...]}`) -- `None` on the vendor stack, or a LibreFeed agent old enough to predate this
-    #: route (`GET /calibration` is LibreFeed-only -- see `sensor.py`'s
-    #: `KibbleCalibrationSensor.available`). Kept as the untyped dict `calibration()` returns,
-    #: not a parsed dataclass: `websocket.py`'s `kibble/calibration` forwards it to the card
-    #: unchanged, and `sensor.py`'s per-hopper state/attributes read it as plain JSON -- there
-    #: is no second consumer here that would benefit from an intermediate Python shape.
-    calibration: dict[str, Any] | None = None
     #: The feeder userland this snapshot's `stack`/`state.raw` identify, or `None` if neither
     #: signal does -- see `stacks.detect_stack`'s own doc for exactly how. Every platform's
     #: `async_setup_entry` gates entity creation on this (via `stacks.applies_to`), and
@@ -503,29 +493,13 @@ class KibbleCoordinator(DataUpdateCoordinator[KibbleData]):
         self._snapshot_dirty = False
         # The feeder's spool figures as `async_device_spool` last read them.
         self._spool_last: dict[str, int] | None = None
-        # Bowl-fill estimate (bowl_fill.py): the last real (non-estimated) camera reading, each
-        # hopper's learned fill-per-portion rate (seeded from the store below), before/after
-        # brackets still waiting on the camera to confirm, the estimate currently overriding
-        # `sensor.py`'s `KibbleBowlFillSensor`, and when that override should stop trusting
-        # itself over a real reading that has since caught up (`None` once a fresh reading
-        # supersedes it). All local-only, never round-tripped to the device -- same footing as
-        # `single_hopper`/`_hopper_food` above.
-        self._bowl_fill_last_measured: float | None = None
-        self._bowl_fill_learned: dict[str, tuple[float, int]] = {}
-        self._bowl_fill_pending: list[bowl_fill.PendingFillSample] = []
-        self._bowl_fill_estimate: tuple[float, dict[str, Any]] | None = None
-        self._bowl_fill_clear_after: float | None = None
 
     async def async_setup_store(self) -> None:
-        """Opens the SQLite store and loads the learned bowl-fill rates -- the local, bounded
-        part of start-up, and the only part that stays inside `async_setup_entry` (a failure
-        here surfaces as a failed setup, as it always did). Building the identity engine's
-        models is NOT here: see the module docstring's "The first poll runs in the background"."""
+        """Opens the SQLite store -- the local, bounded part of start-up, and the only part that
+        stays inside `async_setup_entry` (a failure here surfaces as a failed setup, as it
+        always did). Building the identity engine's models is NOT here: see the module
+        docstring's "The first poll runs in the background"."""
         await self.store.async_setup()
-        for bucket in ("hopper1", "hopper2"):
-            learned = await self.store.async_get_bowl_fill_learning(bucket)
-            if learned is not None:
-                self._bowl_fill_learned[bucket] = learned
 
     async def async_poll_until_first_data(self) -> None:
         """Polls until one poll succeeds -- so `data` exists -- retrying a failed attempt after a
@@ -922,7 +896,6 @@ class KibbleCoordinator(DataUpdateCoordinator[KibbleData]):
             stack = None
         led = await _optional(self.client.led(), None)
         desiccant = await _optional(self.client.desiccant(), None)
-        calibration = await _optional(self.client.calibration(), None)
         wifi = await self.client.wifi()
         wifi_scan = tuple(await _optional(self.client.wifi_scan(), ()))
         clips = tuple(await _optional(self.client.clips(), ()))
@@ -951,7 +924,6 @@ class KibbleCoordinator(DataUpdateCoordinator[KibbleData]):
             detected_stack=detected_stack,
             led=led,
             desiccant=desiccant,
-            calibration=calibration,
             wifi=wifi,
             wifi_scan=wifi_scan,
             clips=clips,
@@ -1260,108 +1232,6 @@ class KibbleCoordinator(DataUpdateCoordinator[KibbleData]):
         self._hopper_food[n - 1] = name
         self.async_update_listeners()
 
-    def bowl_fill_per_portion(self, bucket: str) -> tuple[float, int]:
-        """`bucket`'s current fill-per-portion rate and how many real samples produced it --
-        the learned EWMA once at least one real sample exists, else the calibration-or-constant
-        default (`bowl_fill.default_fill_per_portion`) with a `0` sample count."""
-        learned = self._bowl_fill_learned.get(bucket)
-        if learned is not None:
-            return learned
-        hopper_index = 0 if bucket == "hopper1" else 1
-        hoppers = (self.data.calibration or {}).get("hoppers") or []
-        entry = hoppers[hopper_index] if hopper_index < len(hoppers) else None
-        return (bowl_fill.default_fill_per_portion(entry), 0)
-
-    @property
-    def bowl_fill_estimate(self) -> tuple[float, dict[str, Any]] | None:
-        """`(value, attrs)` currently overriding `sensor.py`'s `KibbleBowlFillSensor`, or `None`
-        while nothing is -- see `bowl_fill.py`'s module doc for the full lifecycle."""
-        return self._bowl_fill_estimate
-
-    @callback
-    def bowl_fill_settle_pending(self) -> None:
-        """Every ingest pass' bracket bookkeeping (`bowl_fill.py`): taints outstanding brackets
-        the instant eating is observed, resolves whatever just reached its own settle deadline
-        into a learned EWMA sample (persisted to the store in the background), and expires
-        anything the camera never confirmed. Also clears the currently-displayed estimate back
-        to `None` once its own settle window has passed and a real reading is available --
-        independent of whether any particular bracket exists or resolved cleanly, so a "both
-        hopper" feed's estimate (which registers no bracket at all) is never left stuck forever.
-        Called once per `Ingestor.async_ingest` pass, before that pass looks at any individual
-        feed."""
-        now = time.time()
-        if self.data is None or self.data.state is None:
-            return
-        state = self.data.state
-        if state.eating:
-            bowl_fill.mark_eating_seen(self._bowl_fill_pending)
-        still_pending, resolved = bowl_fill.resolve_ready(self._bowl_fill_pending, now, state.bowl_fill)
-        self._bowl_fill_pending = bowl_fill.expire_stale(still_pending, now)
-        for bucket, sample in resolved:
-            learned = bowl_fill.ewma_update(self._bowl_fill_learned.get(bucket), sample)
-            self._bowl_fill_learned[bucket] = learned
-            self.hass.async_create_task(
-                self.store.async_set_bowl_fill_learning(bucket, learned[0], learned[1])
-            )
-        if (
-            self._bowl_fill_estimate is not None
-            and self._bowl_fill_clear_after is not None
-            and now >= self._bowl_fill_clear_after
-            and state.bowl_fill is not None
-        ):
-            # The camera has had a fair settle window since the last feed applied, and has a
-            # real reading available: that reading is authoritative again, regardless of
-            # whether it happened to resolve (or even have) a learning bracket of its own.
-            self._bowl_fill_estimate = None
-            self._bowl_fill_clear_after = None
-            self.async_update_listeners()
-        if state.bowl_fill is not None:
-            self._bowl_fill_last_measured = state.bowl_fill
-
-    @callback
-    def async_apply_bowl_fill_feed(self, feed: FeedRecord) -> None:
-        """Registers this brand-new feed's immediate estimate (and, for a single-sided
-        dispense, a before/after bracket for `bowl_fill_settle_pending` to eventually learn
-        from) -- called by `Ingestor._ingest_feed` exactly once per feed uid, the same "first
-        INSERT only" moment that freezes `amount1`/`amount2`/`food1`/`food2`/`single` onto that
-        feed's own store row. A "both" feed still moves the estimate (using both buckets' own
-        current rates), but registers no bracket: a single shared delta can't be cleanly split
-        back into two per-food rates, so it would teach neither bucket anything trustworthy. Any
-        bracket already in flight is superseded (poisoned, never learned from) by this feed's
-        own dispense landing before that bracket's own window closes."""
-        if time.time() - feed.ts > bowl_fill.EXPIRE_SECONDS:
-            return  # a fresh dispense is never this old when first seen: a re-listed old feed
-        baseline = self._bowl_fill_estimate[0] if self._bowl_fill_estimate is not None else self._bowl_fill_last_measured
-        if baseline is None:
-            return  # nothing measured yet at all -- no floor to add portions onto
-        sides = ((1, feed.amount1 or 0), (2, feed.amount2 or 0))
-        active = [(hopper, portions) for hopper, portions in sides if portions > 0]
-        if not active:
-            return
-        bowl_fill.mark_superseded(self._bowl_fill_pending)
-        delta = sum(portions * self.bowl_fill_per_portion(f"hopper{hopper}")[0] for hopper, portions in active)
-        if len(active) == 1:
-            hopper, portions = active[0]
-            self._bowl_fill_pending.append(
-                bowl_fill.PendingFillSample(
-                    bucket=f"hopper{hopper}",
-                    fill_before=baseline,
-                    portions=portions,
-                    ready_at=time.time() + bowl_fill.SETTLE_SECONDS,
-                )
-            )
-        fill_per_portion_1, samples_1 = self.bowl_fill_per_portion("hopper1")
-        fill_per_portion_2, samples_2 = self.bowl_fill_per_portion("hopper2")
-        self._bowl_fill_estimate = (
-            bowl_fill.estimate_value(baseline, delta),
-            {
-                "fill_per_portion": [round(fill_per_portion_1, 2), round(fill_per_portion_2, 2)],
-                "samples": [samples_1, samples_2],
-            },
-        )
-        self._bowl_fill_clear_after = time.time() + bowl_fill.SETTLE_SECONDS
-        self.async_update_listeners()
-
     async def async_schedule_card_remove(self, card_id: str) -> None:
         self._require_schedule_writes_enabled()
         await self.async_schedule_remove(self.resolve_card_entry_id(card_id))
@@ -1536,28 +1406,6 @@ class KibbleCoordinator(DataUpdateCoordinator[KibbleData]):
             await self.client.play_clip(name)
         finally:
             await self.async_request_refresh()
-
-    async def async_calibration_action(self, action: str, hopper: int, **fields: Any) -> dict:
-        """One calibration-wizard step (`api.py`'s `calibration_action`), immediately
-        refreshed on success -- same `async_refresh` (not the debounced `async_request_
-        refresh`) as the face-store writes above, and for the identical reason: the wizard
-        re-queries `kibble/calibration` right after this resolves to show the just-recorded
-        point/curve, and a debounced refresh would still be serving the previous snapshot
-        when that read lands.
-
-        Unlike `async_beep`/`async_speak`/`async_wifi_connect`, this does NOT refresh in a
-        `finally` -- every failure mode here (`KibbleCalibrationBusyError`'s 409, a malformed-
-        step 400, an old agent's 404) is a clean no-op on the daemon's own side (`point`
-        "refuses rather than recording", per its own contract), unlike a Wi-Fi write that can
-        roll itself back mid-failure, so there is nothing for a refresh to reconcile when this
-        raises -- and skipping it means a cat wandering over the bowl mid-wizard doesn't also
-        force a full poll on every retry. Propagates `KibbleCalibrationBusyError`/`KibbleError`
-        to the caller uncaught, same as every other `async_*` write here.
-
-        Never dispenses food -- see `api.py`'s `calibration_action` docstring."""
-        result = await self.client.calibration_action(action, hopper, **fields)
-        await self.async_refresh()
-        return result
 
     async def async_fountain_action(self, action: str) -> dict[str, Any]:
         """Run a one-shot fountain action (`flush`, `drain`, `refill`, `cube_reset`, `reset_water_calibration`, `clean_tank_refilled`)."""

@@ -633,19 +633,20 @@ def test_migration_is_idempotent_across_repeated_opens_of_the_same_database(tmp_
     assert version["value"] == str(SCHEMA_VERSION)
 
 
-def test_polluted_bowl_fill_rates_are_reset_once_by_the_schema_16_migration(tmp_path: Path) -> None:
+def test_the_schema_19_migration_drops_the_learned_bowl_fill_rates_and_keeps_other_meta(tmp_path: Path) -> None:
     store = _SyncStore(tmp_path, "entry1")
-    store.conn.execute("UPDATE meta SET value='15' WHERE key='schema_version'")
-    store.set_bowl_fill_learning("hopper1", -18.5, 1500)
+    store.conn.execute("UPDATE meta SET value='18' WHERE key='schema_version'")
+    store.conn.executemany(
+        "INSERT INTO meta(key, value) VALUES (?, ?)",
+        [("bowl_fill_per_portion:hopper1", "3.5,4"), ("bowl_fill_per_portion:hopper2", "4.0,1")],
+    )
+    store.set_alert_state({"keep": 1})
+    store.conn.commit()
     store.conn.close()
 
     store = _SyncStore(tmp_path, "entry1")  # first open after the update
-    assert store.get_bowl_fill_learning("hopper1") is None
-    store.set_bowl_fill_learning("hopper1", 3.5, 4)  # learned afresh
-    store.conn.close()
-
-    store = _SyncStore(tmp_path, "entry1")  # later opens keep what was learned
-    assert store.get_bowl_fill_learning("hopper1") == (3.5, 4)
+    assert store.conn.execute("SELECT key FROM meta WHERE key LIKE 'bowl_fill%'").fetchall() == []
+    assert store.get_alert_state() == {"keep": 1}
 
 
 # --- schema migration: `samples` gains `review` ------------------------------------------------

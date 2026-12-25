@@ -17,7 +17,7 @@ VOLTAGE = next(d for d in SENSORS if d.key == "backup_battery_voltage")
 def _state(**extra) -> FeederState:
     return FeederState.from_json(
         {"serial": "S", "firmware": "895", "ble_firmware": 159, "volume": 9, "desiccant_days": 1,
-         "feeding": False, "bowl_fill": None, "event_counter": 0, **extra}
+         "feeding": False, "event_counter": 0, **extra}
     )
 
 

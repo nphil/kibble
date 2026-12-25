@@ -170,7 +170,7 @@ class FakeFeeder:
             "desiccant_days": 30,
             "feeding": False,
             "eating": False,
-            "bowl_fill": 12,
+            "bowl_portions": 2.5,
             "bowl_empty": False,
             "bowl_occluded": False,
             "hopper_empty": [False, False],
@@ -184,7 +184,6 @@ class FakeFeeder:
                 },
                 None,
             ],
-            "bowl_fill_local": [15, self.eat_ts],
             "event_counter": 2,
             "kibbled_start_count": 1,
             "kibbled_last_start_unix": self.eat_ts - 100,
@@ -272,8 +271,6 @@ def _install_fake_agent(monkeypatch: pytest.MonkeyPatch, feeder: FakeFeeder) -> 
             return {"white": "auto", "green": 0, "camera": "auto"}
         if route == ("GET", "/desiccant"):
             return {"days_left": 30, "replaced_unix": feeder.eat_ts - 1000, "interval_days": 60}
-        if route == ("GET", "/calibration"):
-            return {"hoppers": [None, None]}
         if route == ("GET", "/wifi"):
             return {
                 "ssid": "IoT", "bssid": "AA:BB:CC:DD:EE:FF", "freq_mhz": 2437,
@@ -718,6 +715,35 @@ async def test_hopper_entities_absent_on_vendor_stack(
 
     # setup genuinely ran (not just an empty entity set): a both-stacks entity is present.
     assert registry.async_get_entity_id("button", DOMAIN, f"{SERIAL}_feed") is not None
+
+
+async def test_removed_bowl_fill_sensors_leave_the_registry_and_the_bowl_reads_in_portions(
+    hass: HomeAssistant, enable_custom_integrations: None, fake_agent: FakeFeeder
+) -> None:
+    """An entry from before the feeder counted portions keeps the three old sensors in the
+    registry, where they would sit "unavailable" for ever. The 1.1 -> 1.2 migration removes
+    them and nothing else."""
+    entry = _make_entry()
+    entry.add_to_hass(hass)
+    registry = er.async_get(hass)
+    removed = ("bowl_fill", "bowl_fill_calibration_hopper_1", "bowl_fill_calibration_hopper_2")
+    for key in (*removed, "desiccant_days"):
+        registry.async_get_or_create("sensor", DOMAIN, f"{SERIAL}_{key}", config_entry=entry)
+    assert entry.minor_version == 1
+
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    assert entry.minor_version == 2
+    for key in removed:
+        assert registry.async_get_entity_id("sensor", DOMAIN, f"{SERIAL}_{key}") is None
+    assert registry.async_get_entity_id("sensor", DOMAIN, f"{SERIAL}_desiccant_days") is not None
+
+    entity_id = registry.async_get_entity_id("sensor", DOMAIN, f"{SERIAL}_bowl_portions")
+    assert entity_id.endswith("_food_in_bowl")
+    state = hass.states.get(entity_id)
+    assert state.state == "2.5"
+    assert state.attributes["unit_of_measurement"] == "portions"
 
 
 # --- cat enrollment, labelling, and the per-cat entities it drives -------------------------
