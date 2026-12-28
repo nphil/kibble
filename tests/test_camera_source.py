@@ -17,6 +17,8 @@ from __future__ import annotations
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
+import pytest
+from homeassistant.exceptions import HomeAssistantError
 from kibble.camera import KibbleCamera
 from kibble.const import CONF_HOST, CONF_STREAM_ENTITY, CONF_STREAM_URL
 
@@ -59,18 +61,25 @@ async def test_a_delegate_entity_is_resolved_at_the_moment_it_is_asked() -> None
     }
 
 
-async def test_a_delegate_with_no_stream_falls_back_to_the_device() -> None:
-    """The hub is down or reloading. The feeder can always serve its own video, so a picture
-    from the wrong source beats the black player this replaced."""
+# What Home Assistant answers for a camera without a stream, and for one it has not loaded yet.
+NO_DELEGATE = [{"return_value": None}, {"side_effect": HomeAssistantError("Camera not found")}]
+
+
+@pytest.mark.parametrize("answer", NO_DELEGATE)
+async def test_a_delegate_with_no_stream_falls_back_to_the_device(answer: dict) -> None:
+    """The hub is down, reloading or not there yet: Home Assistant asks for the stream while it
+    adds this camera, and an error then loses the camera until the next reload. The feeder can
+    always serve its own video, so a picture from the wrong source beats the black player."""
     cam = _camera(**{CONF_STREAM_ENTITY: "camera.feeder_nvr"})
-    with patch("kibble.camera.async_get_stream_source", AsyncMock(return_value=None)):
+    with patch("kibble.camera.async_get_stream_source", AsyncMock(**answer)):
         assert await cam.stream_source() == DEVICE_URL
 
 
-async def test_a_delegate_that_cannot_snapshot_falls_back_to_the_device() -> None:
+@pytest.mark.parametrize("answer", NO_DELEGATE)
+async def test_a_delegate_that_cannot_snapshot_falls_back_to_the_device(answer: dict) -> None:
     cam = _camera(**{CONF_STREAM_ENTITY: "camera.feeder_nvr"})
     with (
-        patch("kibble.camera.async_get_camera_image", AsyncMock(return_value=None)),
+        patch("kibble.camera.async_get_camera_image", AsyncMock(**answer)),
         patch("kibble.camera.async_get_image", AsyncMock(return_value=b"jpeg")) as device_image,
     ):
         assert await cam.async_camera_image() == b"jpeg"

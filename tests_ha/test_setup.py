@@ -1004,6 +1004,26 @@ async def test_identify_cat_tells_cats_apart_by_their_fur_at_night(
         await look((90, 60, 30), **cats)
 
 
+async def test_unload_stops_the_vision_judge_before_its_store_closes(
+    hass: HomeAssistant, configured_entry: MockConfigEntry, fake_agent: FakeFeeder, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    coordinator = configured_entry.runtime_data
+    judge, store = coordinator.ingestor.vision_judge, coordinator.store
+    judge._base_url = "http://judge.local:9292/v1"
+    judge.schedule_judge("an-event")
+    [waiting] = judge._pending.values()
+    close = store.async_close
+    stopped: list[bool] = []
+
+    async def closing() -> None:
+        stopped.append(waiting.done())
+        await close()
+
+    monkeypatch.setattr(store, "async_close", closing)
+    assert await hass.config_entries.async_unload(configured_entry.entry_id)
+    assert stopped == [True]
+
+
 async def test_identify_cat_says_when_no_vision_judge_is_set_up(
     hass: HomeAssistant, configured_entry: MockConfigEntry, fake_agent: FakeFeeder
 ) -> None:

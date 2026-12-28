@@ -854,6 +854,8 @@ async def async_unload_entry(hass: HomeAssistant, entry: KibbleConfigEntry) -> b
         entry, coordinator.loaded_platforms
     )
     if unloaded:
+        # Before the store: `async_on_unload` callbacks only run after this function.
+        await coordinator.ingestor.vision_judge.async_cancel()
         await coordinator.store.async_close()
     return unloaded
 

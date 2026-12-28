@@ -21,6 +21,8 @@ them configured still shows a picture straight from the feeder.
 
 from __future__ import annotations
 
+import contextlib
+
 from homeassistant.components.camera import (
     Camera,
     CameraEntityFeature,
@@ -30,6 +32,7 @@ from homeassistant.components.camera import (
 from homeassistant.components.ffmpeg import async_get_image
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .const import (
@@ -113,11 +116,14 @@ class KibbleCamera(KibbleEntity, Camera):
         one), and the whole point of delegating is to pick that up without reconfiguration."""
         delegate = self._delegate
         if delegate:
-            source = await async_get_stream_source(self.hass, delegate)
+            source = None
+            with contextlib.suppress(HomeAssistantError):
+                source = await async_get_stream_source(self.hass, delegate)
             if source:
                 return source
-            # The delegate exists but has no stream right now (its integration is reloading,
-            # or the hub is down). Fall through to the device rather than return nothing --
+            # The delegate has no stream right now: its integration is reloading, the hub is
+            # down, or Home Assistant is starting and has not loaded it yet (that one raises,
+            # and it is asked for while this camera is being added). Fall through to the device rather than return nothing --
             # the feeder can always serve its own video, and a picture from the wrong source
             # beats no picture.
         return self._url
@@ -130,7 +136,9 @@ class KibbleCamera(KibbleEntity, Camera):
             # Ask the delegate for its own snapshot: it may have a cheaper path than decoding
             # a frame out of RTSP (Scrypted keeps a prebuffer; ONVIF cameras have a snapshot
             # URI), and going through it keeps the single-consumer rule intact.
-            image = await async_get_camera_image(self.hass, delegate, width=width, height=height)
+            image = None
+            with contextlib.suppress(HomeAssistantError):
+                image = await async_get_camera_image(self.hass, delegate, width=width, height=height)
             if image:
                 return image.content
         return await async_get_image(self.hass, self._url, width=width, height=height)
