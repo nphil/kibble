@@ -418,3 +418,11 @@ identify_cat:
       selector:
         text:
           multiline: true
+    fur_at_night:
+      example: '{"Kitty": 93, "Pancake": 57}'
+      selector:
+        object:
+    empty:
+      default: false
+      selector:
+        boolean:

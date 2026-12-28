@@ -32,10 +32,12 @@ from .const import (
     ATTR_CLIP_NAME,
     ATTR_COUNT,
     ATTR_DAYS_LEFT,
+    ATTR_EMPTY,
     ATTR_ENABLED,
     ATTR_ENTRIES,
     ATTR_ENTRY_ID,
     ATTR_FEED_ID,
+    ATTR_FUR_AT_NIGHT,
     ATTR_HOPPER,
     ATTR_UNTIL,
     ATTR_HOPPER1_G,
@@ -124,6 +126,7 @@ from .judge import VisionJudge
 from .splash import SplashNotifier
 from .learning import LearningManager
 from .media_processing import UploadRejected, crop_photo_area
+from .night_fur import MIN_CONFIDENCE, EmptyViews, fur_brightness, nearest_cat, night_view
 from .store import KibbleStore
 from .views import KibbleClipView, KibbleMediaView, KibbleUploadAvatarView, KibbleUploadTrainingView
 from .websocket import async_setup_websocket_api
@@ -378,6 +381,10 @@ IDENTIFY_CAT_SCHEMA = vol.Schema(
             }
         ),
         vol.Optional(ATTR_SCENE, default=""): cv.string,
+        vol.Optional(ATTR_FUR_AT_NIGHT): vol.All(
+            {cv.string: vol.All(vol.Coerce(float), vol.Range(min=0, max=255))}, vol.Length(min=2)
+        ),
+        vol.Optional(ATTR_EMPTY, default=False): cv.boolean,
     }
 )
 
@@ -1102,6 +1109,8 @@ def _async_register_services(hass: HomeAssistant) -> None:
         await coordinator.store.async_clear_training(target, keep_uploads=call.data[ATTR_KEEP_UPLOADS])
         coordinator.async_schedule_identity_refresh()
 
+    empty_views = EmptyViews()
+
     async def handle_identify_cat(call: ServiceCall) -> ServiceResponse:
         judge = next(
             (
@@ -1111,18 +1120,45 @@ def _async_register_services(hass: HomeAssistant) -> None:
             ),
             None,
         )
-        if judge is None:
+        cats, learn = call.data.get(ATTR_FUR_AT_NIGHT), call.data[ATTR_EMPTY]
+        if judge is None and not cats and not learn:
             raise ServiceValidationError(translation_domain=DOMAIN, translation_key="no_vision_judge")
         image = await async_get_image(hass, call.data[ATTR_ENTITY_ID])
+        area = call.data.get(ATTR_AREA)
         try:
-            photo = await hass.async_add_executor_job(
-                crop_photo_area, image.content, call.data.get(ATTR_AREA)
-            )
+            photo = await hass.async_add_executor_job(crop_photo_area, image.content, area)
         except UploadRejected as err:
             raise_agent_action_failed("Identify cat", err)
+
+        no_answer = {
+            "answered": False, "cat_present": None, "cat": None, "confidence": None, "reason": None, "brightness": None,
+        }
+        if cats or learn:
+            place = (call.data[ATTR_ENTITY_ID], tuple(sorted((area or {}).items())))
+            view = await hass.async_add_executor_job(night_view, photo)
+            if learn:
+                if view is not None:
+                    empty_views.remember(place, view)
+                return no_answer
+            if view is not None and (empty := empty_views.usual(place, view)) is not None:
+                brightness = await hass.async_add_executor_job(fur_brightness, view, empty)
+                if brightness is None:
+                    return {**no_answer, "answered": True, "cat_present": False, "reason": "Looks as empty as usual"}
+                name, confidence = nearest_cat(brightness, cats)
+                return {
+                    "answered": True,
+                    "cat_present": True,
+                    "cat": name if confidence >= MIN_CONFIDENCE else None,
+                    "confidence": round(confidence, 2),
+                    "reason": f"Night picture, fur brightness {brightness:.0f}",
+                    "brightness": round(brightness),
+                }
+
+        if judge is None:
+            raise ServiceValidationError(translation_domain=DOMAIN, translation_key="no_vision_judge")
         verdict = await judge.async_identify_photo(photo, call.data[ATTR_SCENE])
         if verdict is None:
-            return {"answered": False, "cat_present": None, "cat": None, "confidence": None, "reason": None}
+            return no_answer
         named = verdict.cat_present and not verdict.multiple_cats and verdict.cat not in ("none", "unknown")
         return {
             "answered": True,
@@ -1130,6 +1166,7 @@ def _async_register_services(hass: HomeAssistant) -> None:
             "cat": verdict.cat if named else None,
             "confidence": verdict.confidence,
             "reason": verdict.reason,
+            "brightness": None,
         }
 
     hass.services.async_register(DOMAIN, SERVICE_FEED, handle_feed, FEED_SCHEMA)

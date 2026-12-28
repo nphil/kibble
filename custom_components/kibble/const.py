@@ -290,6 +290,8 @@ MAX_HOPPER_FOOD_LENGTH = 24
 SERVICE_IDENTIFY_CAT = "identify_cat"
 ATTR_AREA = "area"
 ATTR_SCENE = "scene"
+ATTR_FUR_AT_NIGHT = "fur_at_night"
+ATTR_EMPTY = "empty"
 
 SERVICE_CLEAR_TRAINING = "clear_training"
 ATTR_CAT = "cat"

@@ -171,7 +171,7 @@ themselves stay in HA's own Kibble archive under those event numbers.
 
 `kibble.identify_cat` asks the same model about any Home Assistant camera, right now: it takes one
 picture, cuts out `area` (left, top, width, height in percent), and answers
-`{answered, cat_present, cat, confidence, reason}`. `cat` is a name only when exactly one enrolled cat
+`{answered, cat_present, cat, confidence, reason, brightness}`. `cat` is a name only when exactly one enrolled cat
 was recognised. It uses its own prompt (`PHOTO_SYSTEM_PROMPT`; nothing about a bowl), to which the
 caller can add a sentence about the place (`scene`). Nothing is stored, and nothing is learned from it.
 
@@ -181,6 +181,22 @@ big model is loaded that the request would evict. It is not "no cat".
 One picture is weak evidence. An empty litter robot was called "a cat, unknown which" on every picture
 tried, so a caller should ask only while something else (a scale, a motion sensor) says a cat is
 there, and act on two pictures that agree.
+
+**Black-and-white night pictures** are the judge's blind spot: it goes by coat colour, and infrared has
+none. In the first night on a litter robot it saw a cat on all 37 pictures and named none of them. Those
+pictures are told apart without the judge (`night_fur.py`), when the caller sends two things:
+
+- `empty: true`, in calls of their own while nobody is there. Each remembers how the place looks at night; the
+  usual look is the middle of the last five, so one with a cat in it does no harm. They live in memory: call
+  again after a restart. Such a call does not look for a cat (`answered: false`).
+- `fur_at_night: {Kitty: 93, Pancake: 57}`, how bright each cat's fur is there. Read the numbers off
+  `brightness` in the answer; they belong to one camera and its place.
+
+What changed against the usual look is the cat, and the middle brightness of those pixels names it. Measured
+2026-12-28 on 177 saved pictures of six visits (three per cat): tabby 76-109, black cat 52-75, no wrong name,
+at most 8 pictures too close to call, also with an empty picture that was seven hours older. It works for a light
+and a dark cat; two similar coats stay "unclear". Keep `area` tight around the place, so a small cat still fills
+enough of it. Colour pictures, and night pictures before the first `empty` call, still go to the judge.
 
 ## Disabling it
 

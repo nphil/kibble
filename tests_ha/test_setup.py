@@ -969,6 +969,41 @@ async def test_identify_cat_names_only_one_cat_it_recognises(
     assert Image.open(io.BytesIO(asked.await_args.args[0])).size == (350, 300)
 
 
+async def test_identify_cat_tells_cats_apart_by_their_fur_at_night(
+    hass: HomeAssistant, configured_entry: MockConfigEntry, fake_agent: FakeFeeder, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No vision judge is set up here: a night picture is answered without one, a colour picture is not."""
+
+    async def look(fur: tuple[int, int, int] | None, **extra: Any) -> dict[str, Any]:
+        picture = Image.new("RGB", (400, 300), (75, 75, 75))
+        if fur:
+            picture.paste(fur, (150, 100, 280, 220))
+        buf = io.BytesIO()
+        picture.save(buf, format="JPEG")
+        monkeypatch.setattr(
+            kibble_mod, "async_get_image", AsyncMock(return_value=CameraImage("image/jpeg", buf.getvalue()))
+        )
+        return await hass.services.async_call(
+            DOMAIN, "identify_cat", {"entity_id": "camera.litter_box", **extra}, blocking=True, return_response=True
+        )
+
+    cats = {"fur_at_night": {"Kitty": 110, "Pancake": 40}}
+    with pytest.raises(ServiceValidationError, match="vision judge"):
+        await look((40, 40, 40), **cats)  # nothing to compare with yet
+
+    assert (await look(None, empty=True))["cat_present"] is None
+    dark, light, between, nobody = [
+        await look(fur, **cats) for fur in ((40, 40, 40), (110, 110, 110), (95, 95, 95), None)
+    ]
+    assert (dark["cat"], light["cat"]) == ("Pancake", "Kitty")
+    assert dark["brightness"] == pytest.approx(40, abs=2)
+    assert light["confidence"] >= 0.7
+    assert (between["cat_present"], between["cat"]) == (True, "Kitty")
+    assert (nobody["cat_present"], nobody["cat"]) == (False, None)
+    with pytest.raises(ServiceValidationError, match="vision judge"):
+        await look((90, 60, 30), **cats)
+
+
 async def test_identify_cat_says_when_no_vision_judge_is_set_up(
     hass: HomeAssistant, configured_entry: MockConfigEntry, fake_agent: FakeFeeder
 ) -> None:

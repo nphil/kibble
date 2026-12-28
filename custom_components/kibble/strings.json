@@ -1004,6 +1004,14 @@
         "scene": {
           "name": "What it looks at",
           "description": "A sentence about what is normally in the picture, so nothing there is taken for a cat."
+        },
+        "fur_at_night": {
+          "name": "Fur at night",
+          "description": "How bright each cat's fur is in this camera's black-and-white night picture, from 0 to 255. Night pictures are then told apart by that instead of by the vision judge. The answer's brightness tells you the number to fill in. Needs earlier calls with 'Nobody is there now'."
+        },
+        "empty": {
+          "name": "Nobody is there now",
+          "description": "Do not look for a cat, only remember how this place looks at night without one. The last five are kept until Home Assistant restarts."
         }
       }
     }
