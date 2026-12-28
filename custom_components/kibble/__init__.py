@@ -7,9 +7,16 @@ import logging
 import re
 
 import voluptuous as vol
-from homeassistant.const import EVENT_HOMEASSISTANT_STOP, Platform
+from homeassistant.components.camera import DOMAIN as CAMERA_DOMAIN, async_get_image
+from homeassistant.const import ATTR_ENTITY_ID, EVENT_HOMEASSISTANT_STOP, Platform
 from homeassistant.config_entries import ConfigEntryState
-from homeassistant.core import CoreState, HomeAssistant, ServiceCall
+from homeassistant.core import (
+    CoreState,
+    HomeAssistant,
+    ServiceCall,
+    ServiceResponse,
+    SupportsResponse,
+)
 from homeassistant.exceptions import ConfigEntryNotReady, ServiceValidationError
 from homeassistant.helpers import config_validation as cv, device_registry as dr, entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
@@ -20,6 +27,7 @@ from .api import KibbleClient, KibbleCueCooldownError, KibbleError, KibbleSpeake
 from .const import (
     ATTR_AMOUNT,
     ATTR_AMOUNT2,
+    ATTR_AREA,
     ATTR_CAT,
     ATTR_CLIP_NAME,
     ATTR_COUNT,
@@ -42,6 +50,7 @@ from .const import (
     ATTR_ON_MS,
     ATTR_PASSWORD,
     ATTR_PERCENT,
+    ATTR_SCENE,
     ATTR_SECONDS,
     ATTR_SSID,
     ATTR_TIME,
@@ -81,6 +90,7 @@ from .const import (
     SERVICE_CANCEL_FEED,
     SERVICE_CLEAR_TRAINING,
     SERVICE_FEED,
+    SERVICE_IDENTIFY_CAT,
     SERVICE_PLAY_CLIP,
     SERVICE_RECORD_CLIP,
     SERVICE_SAVE_CLIP,
@@ -113,6 +123,7 @@ from .ingest import IdentityEngine, Ingestor
 from .judge import VisionJudge
 from .splash import SplashNotifier
 from .learning import LearningManager
+from .media_processing import UploadRejected, crop_photo_area
 from .store import KibbleStore
 from .views import KibbleClipView, KibbleMediaView, KibbleUploadAvatarView, KibbleUploadTrainingView
 from .websocket import async_setup_websocket_api
@@ -348,6 +359,25 @@ CLEAR_TRAINING_SCHEMA = vol.Schema(
         vol.Optional("device_id"): cv.string,
         vol.Required(ATTR_CAT): cv.string,
         vol.Optional(ATTR_KEEP_UPLOADS, default=False): cv.boolean,
+    }
+)
+
+
+_PERCENT = vol.All(vol.Coerce(float), vol.Range(min=0, max=100))
+_PERCENT_SIZE = vol.All(vol.Coerce(float), vol.Range(min=1, max=100))
+
+IDENTIFY_CAT_SCHEMA = vol.Schema(
+    {
+        vol.Required(ATTR_ENTITY_ID): cv.entity_domain(CAMERA_DOMAIN),
+        vol.Optional(ATTR_AREA): vol.Schema(
+            {
+                vol.Required("left"): _PERCENT,
+                vol.Required("top"): _PERCENT,
+                vol.Required("width"): _PERCENT_SIZE,
+                vol.Required("height"): _PERCENT_SIZE,
+            }
+        ),
+        vol.Optional(ATTR_SCENE, default=""): cv.string,
     }
 )
 
@@ -1072,6 +1102,36 @@ def _async_register_services(hass: HomeAssistant) -> None:
         await coordinator.store.async_clear_training(target, keep_uploads=call.data[ATTR_KEEP_UPLOADS])
         coordinator.async_schedule_identity_refresh()
 
+    async def handle_identify_cat(call: ServiceCall) -> ServiceResponse:
+        judge = next(
+            (
+                entry.runtime_data.ingestor.vision_judge
+                for entry in hass.config_entries.async_loaded_entries(DOMAIN)
+                if entry.runtime_data.ingestor.vision_judge.enabled
+            ),
+            None,
+        )
+        if judge is None:
+            raise ServiceValidationError(translation_domain=DOMAIN, translation_key="no_vision_judge")
+        image = await async_get_image(hass, call.data[ATTR_ENTITY_ID])
+        try:
+            photo = await hass.async_add_executor_job(
+                crop_photo_area, image.content, call.data.get(ATTR_AREA)
+            )
+        except UploadRejected as err:
+            raise_agent_action_failed("Identify cat", err)
+        verdict = await judge.async_identify_photo(photo, call.data[ATTR_SCENE])
+        if verdict is None:
+            return {"answered": False, "cat_present": None, "cat": None, "confidence": None, "reason": None}
+        named = verdict.cat_present and not verdict.multiple_cats and verdict.cat not in ("none", "unknown")
+        return {
+            "answered": True,
+            "cat_present": verdict.cat_present,
+            "cat": verdict.cat if named else None,
+            "confidence": verdict.confidence,
+            "reason": verdict.reason,
+        }
+
     hass.services.async_register(DOMAIN, SERVICE_FEED, handle_feed, FEED_SCHEMA)
     hass.services.async_register(DOMAIN, SERVICE_CANCEL_FEED, handle_cancel, CANCEL_SCHEMA)
     hass.services.async_register(
@@ -1128,4 +1188,11 @@ def _async_register_services(hass: HomeAssistant) -> None:
     )
     hass.services.async_register(
         DOMAIN, SERVICE_CLEAR_TRAINING, handle_clear_training, CLEAR_TRAINING_SCHEMA
+    )
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_IDENTIFY_CAT,
+        handle_identify_cat,
+        IDENTIFY_CAT_SCHEMA,
+        supports_response=SupportsResponse.ONLY,
     )

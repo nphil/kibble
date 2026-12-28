@@ -401,3 +401,20 @@ clear_training:
       default: false
       selector:
         boolean:
+
+identify_cat:
+  fields:
+    entity_id:
+      required: true
+      selector:
+        entity:
+          domain: camera
+    area:
+      example: '{"left": 25, "top": 40, "width": 35, "height": 60}'
+      selector:
+        object:
+    scene:
+      example: A white litter robot with a round, dark opening.
+      selector:
+        text:
+          multiline: true

@@ -150,3 +150,24 @@ def test_an_exif_rotated_image_is_stored_upright() -> None:
     # pixels never rotated" would look like).
     assert top_strip[..., 1].mean() > 150 or bottom_strip[..., 1].mean() > 150
     assert not (top_strip[..., 1].mean() > 150 and bottom_strip[..., 1].mean() > 150)
+
+
+# --- the part of a camera picture to look at --------------------------------------------------
+
+
+def test_crop_photo_area_cuts_percentages_and_stays_inside_the_picture() -> None:
+    im = Image.new("RGB", (1000, 500), (255, 255, 255))
+    im.paste((0, 0, 0), (500, 250, 1000, 500))
+    buf = io.BytesIO()
+    im.save(buf, format="PNG")
+
+    out = media_processing.crop_photo_area(buf.getvalue(), {"left": 50, "top": 50, "width": 80, "height": 80})
+
+    cropped = Image.open(io.BytesIO(out))
+    assert (cropped.format, cropped.size) == ("JPEG", (500, 250))
+    assert max(high for _low, high in cropped.getextrema()) < 10
+
+
+def test_crop_photo_area_shrinks_a_whole_picture() -> None:
+    out = media_processing.crop_photo_area(_real_jpeg((2688, 1520)), None)
+    assert max(Image.open(io.BytesIO(out)).size) == media_processing.PHOTO_AREA_MAX_EDGE

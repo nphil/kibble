@@ -28,6 +28,7 @@ from unittest.mock import AsyncMock, Mock
 import numpy as np
 import pytest
 import voluptuous as vol
+from homeassistant.components.camera import Image as CameraImage
 from homeassistant.config_entries import SOURCE_USER, ConfigEntryState
 from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import CoreState, HomeAssistant
@@ -68,6 +69,7 @@ from custom_components.kibble.const import (
 )
 from custom_components.kibble.coral_client import CoralHubClient
 from custom_components.kibble.ingest import IdentityEngine
+from custom_components.kibble.judge import Verdict
 from custom_components.kibble.learning import LearningManager
 from custom_components.kibble.push import KibblePushUnsupported
 from custom_components.kibble.store import DeviceIdentitySummary, KibbleStore
@@ -928,6 +930,52 @@ async def test_clear_training_service_refuses_an_unknown_cat_without_touching_an
         await hass.services.async_call(DOMAIN, "clear_training", {"cat": "Ghost"}, blocking=True)
 
     refresh.assert_not_called()
+
+
+IDENTIFY_CALL = {"entity_id": "camera.litter_box", "area": {"left": 25, "top": 40, "width": 35, "height": 60}}
+
+
+@pytest.mark.parametrize(
+    ("verdict", "answer"),
+    [
+        (Verdict(True, "Kitty", 0.9, False, "tabby"), {"answered": True, "cat_present": True, "cat": "Kitty"}),
+        (Verdict(True, "Kitty", 0.9, True, "two cats"), {"answered": True, "cat_present": True, "cat": None}),
+        (Verdict(True, "unknown", 0.5, False, "blurry"), {"answered": True, "cat_present": True, "cat": None}),
+        (Verdict(False, "none", 0.0, False, "empty"), {"answered": True, "cat_present": False, "cat": None}),
+        (None, {"answered": False, "cat_present": None, "cat": None}),
+    ],
+)
+async def test_identify_cat_names_only_one_cat_it_recognises(
+    hass: HomeAssistant,
+    configured_entry: MockConfigEntry,
+    fake_agent: FakeFeeder,
+    monkeypatch: pytest.MonkeyPatch,
+    verdict: Verdict | None,
+    answer: dict[str, Any],
+) -> None:
+    judge = configured_entry.runtime_data.ingestor.vision_judge
+    judge._base_url = "http://judge.local:9292/v1"
+    asked = AsyncMock(return_value=verdict)
+    monkeypatch.setattr(judge, "async_identify_photo", asked)
+    buf = io.BytesIO()
+    Image.new("RGB", (1000, 500)).save(buf, format="JPEG")
+    monkeypatch.setattr(kibble_mod, "async_get_image", AsyncMock(return_value=CameraImage("image/jpeg", buf.getvalue())))
+
+    result = await hass.services.async_call(
+        DOMAIN, "identify_cat", IDENTIFY_CALL, blocking=True, return_response=True
+    )
+
+    assert {key: result[key] for key in answer} == answer
+    assert Image.open(io.BytesIO(asked.await_args.args[0])).size == (350, 300)
+
+
+async def test_identify_cat_says_when_no_vision_judge_is_set_up(
+    hass: HomeAssistant, configured_entry: MockConfigEntry, fake_agent: FakeFeeder
+) -> None:
+    with pytest.raises(ServiceValidationError, match="vision judge"):
+        await hass.services.async_call(
+            DOMAIN, "identify_cat", IDENTIFY_CALL, blocking=True, return_response=True
+        )
 
 
 async def test_setup_wires_the_learning_job_to_the_store_and_unload_stops_it(

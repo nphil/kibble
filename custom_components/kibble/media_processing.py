@@ -18,6 +18,7 @@ module docstring states for appearance descriptors.
 from __future__ import annotations
 
 import io
+from collections.abc import Mapping
 
 from PIL import Image, ImageOps
 
@@ -131,3 +132,26 @@ def process_upload_image(raw: bytes) -> bytes:
         return buf.getvalue()
     finally:
         im.close()
+
+
+# What the vision judge gets to see of another camera's picture (`kibble.identify_cat`).
+PHOTO_AREA_MAX_EDGE = 768
+
+
+def crop_photo_area(raw: bytes, area: Mapping[str, float] | None) -> bytes:
+    """The part of a camera picture to look at, as a JPEG no larger than `PHOTO_AREA_MAX_EDGE`.
+    `area` is left/top/width/height in percent of the picture; `None` is all of it. Raises
+    `UploadRejected` when `raw` is not a picture."""
+    image = _open_checked(raw)
+    if area is not None:
+        width, height = image.size
+        left, top = area["left"] / 100, area["top"] / 100
+        right, bottom = min(1.0, left + area["width"] / 100), min(1.0, top + area["height"] / 100)
+        image = image.crop(
+            (round(left * width), round(top * height), round(right * width), round(bottom * height))
+        )
+    image = image.convert("RGB")
+    image.thumbnail((PHOTO_AREA_MAX_EDGE, PHOTO_AREA_MAX_EDGE), Image.Resampling.LANCZOS)
+    out = io.BytesIO()
+    image.save(out, format="JPEG", quality=88)
+    return out.getvalue()

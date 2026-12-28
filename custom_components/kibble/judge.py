@@ -104,6 +104,20 @@ JUDGE_QUESTION = (
     "JSON schema."
 )
 
+# `kibble.identify_cat`: one picture from a camera that is not the feeder's, so neither the bowl nor
+# the tracker's close-ups apply ("Other cameras" in docs/40-vision-judge.md).
+PHOTO_SYSTEM_PROMPT = (
+    "You are a vision assistant for a home camera that watches a place cats use. At night the "
+    "picture is grayscale infrared (IR). A cat may be partly hidden or seen from behind. Dark "
+    "openings, shadows and reflections are not cats. Judge only what is actually visible."
+)
+
+PHOTO_QUESTION = (
+    "Is an enrolled cat visible in this picture? If yes, which one (or \"unknown\" if a cat is "
+    "clearly there but you cannot tell which)? Set multiple_cats true only if more than one cat "
+    'is visible. Keep "reason" to at most 20 words. Answer strictly with the JSON schema.'
+)
+
 # Contract 3's description-fill prompt reuses `JUDGE_SYSTEM_PROMPT` verbatim ("same feeder-camera
 # framing" -- docs/40-vision-judge.md) rather than a separate system message.
 DESCRIPTION_QUESTION = (
@@ -129,6 +143,8 @@ JUDGE_MAX_CROPS = 3  # Contract 2: "up to 3 close-ups, best score first"
 JUDGE_CONCURRENCY = 1
 JUDGE_REQUEST_TIMEOUT_S = 45.0
 JUDGE_REQUEST_TIMEOUT = ClientTimeout(total=JUDGE_REQUEST_TIMEOUT_S)
+# Somebody is waiting for this answer, unlike for every other one.
+PHOTO_TIMEOUT_S = 20.0
 JUDGE_MAX_RETRIES = 1  # one retry -- two attempts total per request
 JUDGE_MAX_TOKENS = 256
 DESCRIPTION_MAX_TOKENS = 60
@@ -271,6 +287,30 @@ def build_verdict_payload(
             },
         ],
         "response_format": _response_format("kibble_vision_verdict", verdict_json_schema(enrolled)),
+    }
+
+
+def build_photo_payload(
+    *, model: str, roster: Sequence[tuple[str, str]], photo: str, scene: str = ""
+) -> dict[str, Any]:
+    """The request body for one picture from any camera (`kibble.identify_cat`): the same verdict
+    and the same grammar as an event's, asked with a prompt that does not assume the feeder. `scene` is the
+    owner's own words for what the camera looks at."""
+    return {
+        "model": model,
+        "temperature": JUDGE_TEMPERATURE,
+        **JUDGE_PENALTIES,
+        "max_tokens": JUDGE_MAX_TOKENS,
+        "messages": [
+            {"role": "system", "content": f"{PHOTO_SYSTEM_PROMPT} {scene}".strip()},
+            {
+                "role": "user",
+                "content": [_text_part(roster_text(roster)), _image_part(photo), _text_part(PHOTO_QUESTION)],
+            },
+        ],
+        "response_format": _response_format(
+            "kibble_vision_verdict", verdict_json_schema([name for name, _description in roster])
+        ),
     }
 
 
@@ -577,6 +617,29 @@ class VisionJudge:
         )
         if changed and self.coordinator is not None:
             await self.coordinator.async_refresh_identity_snapshot()
+
+    # --- Other cameras ----------------------------------------------------------------------
+
+    async def async_identify_photo(self, photo: bytes, scene: str = "") -> Verdict | None:
+        """Which enrolled cat a JPEG shows, for somebody who waits for the answer. `None` when
+        there is none in time: the server is down or slow, or a big model is loaded that this
+        request would evict. Nothing is stored and nothing is learned from it."""
+        descriptions = await self._store.async_cat_descriptions()
+        roster = [
+            (cat["name"], descriptions.get(cat["name"]) or "") for cat in await self._store.async_cats()
+        ]
+        payload = build_photo_payload(
+            model=self.model, roster=roster, scene=scene,
+            photo=f"data:image/jpeg;base64,{base64.b64encode(photo).decode()}",
+        )
+        try:
+            async with asyncio.timeout(PHOTO_TIMEOUT_S):
+                if await self._big_model_is_loaded():
+                    return None
+                response = await self._call_model(payload)
+        except TimeoutError:
+            return None
+        return parse_verdict(response, enrolled={name for name, _description in roster})
 
     # --- Contract 3: coat descriptions ------------------------------------------------------
 

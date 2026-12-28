@@ -286,6 +286,11 @@ MAX_SURPLUS_STANDARD = 100
 # empty means unnamed. Not a device-confirmed limit, just a sane cap for a dashboard label.
 MAX_HOPPER_FOOD_LENGTH = 24
 
+# Which enrolled cat another camera is looking at (docs/40-vision-judge.md, "Other cameras").
+SERVICE_IDENTIFY_CAT = "identify_cat"
+ATTR_AREA = "area"
+ATTR_SCENE = "scene"
+
 SERVICE_CLEAR_TRAINING = "clear_training"
 ATTR_CAT = "cat"
 ATTR_KEEP_UPLOADS = "keep_uploads"

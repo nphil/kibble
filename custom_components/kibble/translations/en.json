@@ -988,6 +988,24 @@
           "description": "Keep photos you uploaded yourself; remove everything else."
         }
       }
+    },
+    "identify_cat": {
+      "name": "Identify cat",
+      "description": "Look at any camera now and say which of your cats is there. Needs the vision judge.",
+      "fields": {
+        "entity_id": {
+          "name": "Camera",
+          "description": "The camera to look at."
+        },
+        "area": {
+          "name": "Area",
+          "description": "The part of the picture to look at: left, top, width and height in percent. Leave empty for all of it."
+        },
+        "scene": {
+          "name": "What it looks at",
+          "description": "A sentence about what is normally in the picture, so nothing there is taken for a cat."
+        }
+      }
     }
   },
   "options": {
@@ -1059,6 +1077,9 @@
     },
     "unknown_light_effect": {
       "message": "Unknown tank light effect \"{effect}\". Choose one of: {effects}."
+    },
+    "no_vision_judge": {
+      "message": "Set up the vision judge in Kibble's options first."
     }
   },
   "issues": {

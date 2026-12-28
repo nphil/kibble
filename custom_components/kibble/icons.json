@@ -521,6 +521,7 @@
     "play_clip": "mdi:play-circle-outline",
     "beep": "mdi:bell-ring",
     "call_cats": "mdi:cat",
-    "set_desiccant": "mdi:air-filter"
+    "set_desiccant": "mdi:air-filter",
+    "identify_cat": "mdi:cctv"
   }
 }

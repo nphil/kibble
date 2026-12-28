@@ -24,6 +24,7 @@ from kibble import identity
 from kibble.const import CONF_VISION_JUDGE_MODEL, CONF_VISION_JUDGE_URL
 from kibble.judge import (
     JUDGE_QUESTION,
+    PHOTO_SYSTEM_PROMPT,
     Verdict,
     VisionJudge,
     build_description_payload,
@@ -936,3 +937,46 @@ async def test_judge_treats_an_unreachable_running_check_as_the_ordinary_path(mo
     _patch_session(monkeypatch, session)
     assert await vj._call_model_when_free({"model": "qwen3-vl-4b"}) == {"ok": True}
     assert len(session.calls) == 1, "an unreachable /running must not invent a deferral"
+
+
+# --- another camera's picture (`kibble.identify_cat`) ---------------------------------------------
+
+
+async def test_identify_photo_asks_about_one_picture_without_the_feeders_prompt() -> None:
+    store = _FakeStore()
+    store.cats_list, store.descriptions = ["Kitty", "Pancake"], {"Kitty": "brown tabby"}
+    vj = _judge(store)
+    sent = _stub_call_model(vj, _verdict_response(True, "Kitty", 0.9))
+
+    verdict = await vj.async_identify_photo(b"jpeg", "A white litter robot.")
+
+    assert verdict is not None and verdict.cat == "Kitty"
+    system, user = sent[0]["messages"]
+    assert system["content"] == f"{PHOTO_SYSTEM_PROMPT} A white litter robot."
+    assert user["content"][0]["text"] == "Kitty: brown tabby\nPancake: "
+    assert user["content"][1]["image_url"]["url"] == "data:image/jpeg;base64,anBlZw=="
+
+
+async def test_identify_photo_never_evicts_a_big_model_somebody_loaded() -> None:
+    vj = _judge(_FakeStore())
+    sent = _stub_call_model(vj, _verdict_response(True, "Kitty", 0.9))
+
+    async def _busy() -> bool:
+        return True
+
+    vj._big_model_is_loaded = _busy  # type: ignore[method-assign]
+    assert await vj.async_identify_photo(b"jpeg") is None
+    assert sent == []
+
+
+async def test_identify_photo_gives_up_when_nobody_answers_in_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("kibble.judge.PHOTO_TIMEOUT_S", 0.01)
+    vj = _judge(_FakeStore())
+    _stub_call_model(vj, {})
+
+    async def _slow(_payload: dict[str, Any]) -> Any:
+        await asyncio.sleep(5)
+
+    vj._call_model = _slow  # type: ignore[method-assign]
+    assert await vj.async_identify_photo(b"jpeg") is None
+

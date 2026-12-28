@@ -167,6 +167,21 @@ of the 33 events really had a cat) and the full bake-off, Coral and night-eviden
 outside the repo in `/data/home/KibbleOS/backups/kibble-eval/vision-judge-2026-09-25/`; the photos
 themselves stay in HA's own Kibble archive under those event numbers.
 
+## Other cameras
+
+`kibble.identify_cat` asks the same model about any Home Assistant camera, right now: it takes one
+picture, cuts out `area` (left, top, width, height in percent), and answers
+`{answered, cat_present, cat, confidence, reason}`. `cat` is a name only when exactly one enrolled cat
+was recognised. It uses its own prompt (`PHOTO_SYSTEM_PROMPT`; nothing about a bowl), to which the
+caller can add a sentence about the place (`scene`). Nothing is stored, and nothing is learned from it.
+
+`answered: false` means there was no answer within `PHOTO_TIMEOUT_S`: the server is down or slow, or a
+big model is loaded that the request would evict. It is not "no cat".
+
+One picture is weak evidence. An empty litter robot was called "a cat, unknown which" on every picture
+tried, so a caller should ask only while something else (a scale, a motion sensor) says a cat is
+there, and act on two pictures that agree.
+
 ## Disabling it
 
 Leave `vision_judge_url` (the options flow's "Vision judge server") empty -- the default. With

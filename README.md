@@ -100,7 +100,8 @@ hopper is; it counts portions from there), `kibble.schedule_set`, `kibble.schedu
 `kibble.schedule_remove`, `kibble.schedule_set_enabled`, `kibble.schedule_skip` (skip a schedule's
 next few feeds, or until a date; the feeder does the skipping), the `kibble.schedule_card_*` actions,
 `kibble.wifi_connect`, `kibble.save_clip`, `kibble.record_clip`, `kibble.play_clip`, `kibble.beep`,
-`kibble.call_cats`, `kibble.set_desiccant` and `kibble.clear_training`. Their fields are listed in
+`kibble.call_cats`, `kibble.set_desiccant`, `kibble.clear_training` and `kibble.identify_cat` (look at any
+camera now and answer which of your cats is there, see `docs/40-vision-judge.md`). Their fields are listed in
 **Developer tools, Actions**.
 
 ## The feeder side
