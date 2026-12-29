@@ -152,6 +152,12 @@ for ordinary tasks before it finishes starting, and the first ingest after a res
 40 s. Unloading cancels them before the store closes; the write-then-acknowledge order makes that safe.
 The first poll reads the cats' last known values from the store, so their entities do not wait for it.
 
+One ingest pass runs at a time. A list that arrives during a pass is kept (`_ingest_next`) and taken in
+right after it: with push connected nothing would ask for it again, and a lost "visit over" leaves the cat
+"present" until the next visit. A pass takes in what changed first and shows it at once, then looks at the
+unchanged visits again (about a second each, for photos that failed to arrive), and stops early when a
+newer list is waiting.
+
 Training caps per cat (`store.py`): auto-learned rows have their own budget
 `TRAINING_AUTO_CAP_PER_CAT` = 400 -- only `auto` rows count against it, human rows
 (label/upload/import) never use it up; excess auto rows go most-redundant, then lowest-confidence,

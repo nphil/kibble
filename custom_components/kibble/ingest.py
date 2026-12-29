@@ -27,7 +27,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
 from . import autolearn, coral_identity, crop_geometry, dino_identity, identity, sessions
@@ -520,6 +520,8 @@ class Ingestor:
     _local_recorder: LocalClipRecorder | None = None
     #: One phone notice per splash session (`splash.py`); wired by `__init__.py`, `None` in tests.
     splash_notifier: SplashNotifier | None = None
+    #: Every event of the feeder's list exactly as it was last taken in; replaced, never mutated.
+    _taken: Mapping[int, DetectionEvent] = {}
 
     def __init__(
         self,
@@ -583,20 +585,45 @@ class Ingestor:
             return f"rtsp://{host}:{DEFAULT_RTSP_PORT}{DEFAULT_RTSP_PATH}"
         return None
 
-    async def async_ingest(
-        self, events: Sequence[DetectionEvent], feeds: Sequence[FeedRecord]
+    async def _ingest_events(
+        self, events: Sequence[DetectionEvent], superseded: Callable[[], bool]
     ) -> None:
+        """Takes in `events` until a newer list is waiting (`superseded`), always at least one of
+        them so a busy feeder cannot keep a pass from getting anywhere."""
+        for done, event in enumerate(events):
+            if done and superseded():
+                return
+            try:
+                await self._ingest_event(event)
+            except Exception:  # noqa: BLE001 -- one bad row must never abort the whole batch
+                _LOGGER.exception("Failed to ingest event %s", event.event_id)
+            else:
+                self._taken = {**self._taken, event.event_id: event}
+
+    async def async_ingest(
+        self,
+        events: Sequence[DetectionEvent],
+        feeds: Sequence[FeedRecord],
+        *,
+        superseded: Callable[[], bool] = lambda: False,
+        publish: Callable[[], Awaitable[None]] | None = None,
+    ) -> None:
+        """One pass over the feeder's whole current list. What changed since it was last taken in
+        goes first and is shown at once (`publish`); only then is the rest looked at again, for
+        photos that failed to arrive. That second part takes about a second per event, so in the
+        old order "Pancake is here" appeared some 50 s after she had left (2026-12-28).
+        `superseded` says that a newer list is waiting: the pass then ends early."""
         assert self.coordinator is not None  # wired by `__init__.py` before any ingest can run
         # Only LibreFeed numbers its tracks (ids start at 1) and keeps their pictures: a row with no
         # `event_id` comes from the vendor stack's own `/events` (`DetectionEvent.from_json` reads
         # the missing id as 0). Ingesting it made a pictureless "Who is this cat?" row, under the
         # same `<entry>-e0-<ts>` shape, for every visit during the 2026-12-15 fallback.
         events = [event for event in events if event.event_id > 0]
-        for event in events:
-            try:
-                await self._ingest_event(event)
-            except Exception:  # noqa: BLE001 -- one bad row must never abort the whole batch
-                _LOGGER.exception("Failed to ingest event %s", event.event_id)
+        listed = {event.event_id for event in events}
+        self._taken = {k: event for k, event in self._taken.items() if k in listed}
+        changed = [event for event in events if self._taken.get(event.event_id) != event]
+        unchanged = [event for event in events if self._taken.get(event.event_id) == event]
+        await self._ingest_events(changed, superseded)
         # `events` is the feeder's whole current list, so a row still open in the store that it
         # does not list as open has lost its track for good -- see `close_orphaned_open`.
         live_open_uids = {event_uid(self._entry_id, event) for event in events if event.open}
@@ -610,6 +637,8 @@ class Ingestor:
             active_uid = self._local_recorder.active_uid
             if active_uid is not None and active_uid not in live_open_uids:
                 await self._local_recorder.finish_recording(active_uid, keep=False)
+        if changed and publish is not None:
+            await publish()
         # The device keeps feeds longer than retention; the purge deletes them hourly, so
         # anything older than the cutoff would be re-inserted as "new" every time.
         feed_cutoff = self.coordinator.retention_cutoff() if feeds and self.coordinator is not None else 0
@@ -620,6 +649,8 @@ class Ingestor:
                 await self._ingest_feed(feed)
             except Exception:  # noqa: BLE001
                 _LOGGER.exception("Failed to ingest feed %s", feed.id)
+        if not superseded():
+            await self._ingest_events(unchanged, superseded)
         # Auto-learn may have added training photos while ingesting: the store itself tells the
         # learning job (`learning.py`), which rebuilds the models and rechecks unreviewed events
         # once things have been quiet for a while, off this ingest path.

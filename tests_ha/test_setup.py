@@ -454,7 +454,7 @@ async def test_a_slow_ingest_neither_holds_up_home_assistants_start_nor_outlives
     ingesting = asyncio.Event()
     stopped = asyncio.Event()
 
-    async def _never_ends(*_args: Any) -> None:
+    async def _never_ends(*_args: Any, **_kwargs: Any) -> None:
         ingesting.set()
         try:
             await asyncio.Event().wait()
@@ -489,7 +489,7 @@ async def test_after_a_restart_the_cats_show_their_saved_values_before_the_first
     async def _saved(_store: KibbleStore) -> DeviceIdentitySummary:
         return saved
 
-    async def _never_ends(*_args: Any) -> None:
+    async def _never_ends(*_args: Any, **_kwargs: Any) -> None:
         await asyncio.Event().wait()
 
     monkeypatch.setattr(KibbleStore, "async_identity_summary", _saved)

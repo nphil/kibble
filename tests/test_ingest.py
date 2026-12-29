@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -30,6 +31,7 @@ import pytest
 
 from kibble import coral_identity, identity
 from kibble.api import DetectionEvent, FeedRecord, KibbleError, OtherSubjectSample, Sample
+from kibble.coordinator import KibbleCoordinator
 from kibble.ingest import RECLASSIFY_MAX_CONSECUTIVE_FAILURES, IdentityEngine, Ingestor, event_uid, feed_uid
 from kibble.store import _SyncStore, _utc_date, resolve_asset_path
 
@@ -1565,3 +1567,96 @@ async def test_an_id_less_open_row_does_not_keep_a_store_row_open(tmp_path: Path
     await ingestor.async_ingest([junk], [])
 
     assert sync.conn.execute("SELECT open FROM events WHERE uid='entry1-e5-1790000000'").fetchone()["open"] == 0
+
+
+# --- a visit's end is never lost, and what is new is shown first ----------------------------------
+
+
+def _visit(event_id: int, ts: int, *, open_: bool) -> DetectionEvent:
+    return DetectionEvent(
+        event_id=event_id, seq=event_id, ts=ts, end=None if open_ else ts + 3, open=open_, kind="visit",
+        eat_start=None, scene=None, samples=(), image=None, image_before=None, image_after=None,
+    )
+
+
+async def test_a_visit_that_ends_while_the_previous_list_is_taken_in_is_closed(tmp_path: Path) -> None:
+    """Pancake, 2026-12-28 19:22: her 3 s visit ended while its first list was still being worked
+    on. That second list was dropped, and she stayed "present" until the next visit."""
+    sync = _SyncStore(tmp_path, "entry1")
+    ingestor, _ = _spied_ingestor(sync)
+    started, go_on = asyncio.Event(), asyncio.Event()
+    take_in = ingestor._ingest_event
+
+    async def _slow(event: DetectionEvent) -> None:
+        started.set()
+        await go_on.wait()
+        await take_in(event)
+
+    ingestor._ingest_event = _slow
+    coord = object.__new__(KibbleCoordinator)
+    coord.hass = None
+    coord.entry = SimpleNamespace(
+        async_create_background_task=lambda _hass, work, _name: asyncio.get_running_loop().create_task(work)
+    )
+    coord.ingestor = ingestor
+    coord._ingest_task = None
+    shown: list[int] = []
+
+    async def _snapshot() -> None:
+        shown.append(sync.conn.execute("SELECT COUNT(*) FROM events WHERE open=1").fetchone()[0])
+
+    coord.async_refresh_identity_snapshot = _snapshot
+    visit = _visit(2076, 1798503754, open_=True)
+
+    coord._schedule_ingest(SimpleNamespace(detected_stack=None, events=(visit,), feeds=()))
+    await started.wait()
+    ended = replace(visit, open=False, end=visit.ts + 3)
+    coord._schedule_ingest(SimpleNamespace(detected_stack=None, events=(ended,), feeds=()))
+    go_on.set()
+    await coord._ingest_task
+
+    row = sync.conn.execute("SELECT open, end FROM events").fetchone()
+    assert (row["open"], row["end"]) == (0, visit.ts + 3)
+    assert shown[0] == 1 and shown[-1] == 0, "shown while she was there, gone once she left"
+
+
+async def test_what_changed_is_shown_before_the_older_visits_are_looked_at_again(tmp_path: Path) -> None:
+    ingestor, _ = _spied_ingestor(_SyncStore(tmp_path, "entry1"))
+    order: list[object] = []
+
+    async def _note(event: DetectionEvent) -> None:
+        order.append(event.event_id)
+
+    async def _publish() -> None:
+        order.append("shown")
+
+    ingestor._ingest_event = _note
+    old = [_visit(i, 1798500000 + i * 100, open_=False) for i in (3, 2, 1)]
+    await ingestor.async_ingest(old, [])
+    order.clear()
+
+    await ingestor.async_ingest([_visit(4, 1798501000, open_=True), *old], [], publish=_publish)
+    assert order == [4, "shown", 3, 2, 1]
+
+    order.clear()
+    await ingestor.async_ingest([_visit(4, 1798501000, open_=False), *old], [], superseded=lambda: True, publish=_publish)
+    assert order == [4, "shown"], "a newer list is waiting: the older visits can wait for it"
+
+
+async def test_a_visit_that_could_not_be_taken_in_is_tried_first_the_next_time(tmp_path: Path) -> None:
+    ingestor, _ = _spied_ingestor(_SyncStore(tmp_path, "entry1"))
+    order: list[int] = []
+    broken = {1}
+
+    async def _note(event: DetectionEvent) -> None:
+        order.append(event.event_id)
+        if event.event_id in broken:
+            raise OSError("disk")
+
+    ingestor._ingest_event = _note
+    events = [_visit(2, 1798500200, open_=False), _visit(1, 1798500100, open_=False)]
+    await ingestor.async_ingest(events, [])
+    broken.clear()
+    order.clear()
+    await ingestor.async_ingest(events, [])
+    assert order == [1, 2]

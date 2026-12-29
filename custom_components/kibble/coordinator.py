@@ -478,8 +478,10 @@ class KibbleCoordinator(DataUpdateCoordinator[KibbleData]):
         # cycle's `GET /mode` happened to fail.
         self._last_confirmed_stack: Stack | None = None
         # Ingest (docs/36-ai-pipeline.md): one pass in flight at a time, same guard shape as
-        # the poll/push paths' own single-in-flight discipline.
+        # the poll/push paths' own single-in-flight discipline. `_ingest_next` is the newest list
+        # not taken in yet; the running pass goes on with it.
         self._ingest_task: asyncio.Task[None] | None = None
+        self._ingest_next: tuple[Sequence[DetectionEvent], Sequence[FeedRecord]] | None = None
         self._skip_task: asyncio.Task[None] | None = None
         self._purge_task: asyncio.Task[None] | None = None
         #: Skipped feeds already copied into the store this run (see `_ingest_skips`).
@@ -781,22 +783,29 @@ class KibbleCoordinator(DataUpdateCoordinator[KibbleData]):
             # photos, no identity evidence); only its `/feeds` is ingested -- see
             # `Ingestor.async_ingest`, which also drops any id-less row on its own.
             events = ()
+        self._ingest_next = (events, data.feeds)
         if self._ingest_task is None or self._ingest_task.done():
-            self._ingest_task = self._async_run_in_background(
-                self._async_run_ingest(events, data.feeds), "ingest"
-            )
+            self._ingest_task = self._async_run_in_background(self._async_run_ingest(), "ingest")
 
-    async def _async_run_ingest(
-        self, events: Sequence[DetectionEvent], feeds: Sequence[FeedRecord]
-    ) -> None:
+    async def _async_run_ingest(self) -> None:
         """Runs off the coordinator path -- see `ingest.Ingestor`'s own module docstring for
-        the durable-write-then-ack ordering and idempotency this relies on."""
-        try:
-            await self.ingestor.async_ingest(events, feeds)
-        except Exception:  # noqa: BLE001 -- one bad ingest pass must never crash the poll loop
-            _LOGGER.exception("Kibble ingest failed")
-            return
-        await self.async_refresh_identity_snapshot()
+        the durable-write-then-ack ordering and idempotency this relies on.
+
+        Goes on until no newer list is waiting. A list that arrived during a pass used to be
+        dropped, and while push is connected nothing asks for it again: the end of a short visit
+        was lost that way, and the cat stayed "present" until the next one (2026-12-28)."""
+        while self._ingest_next is not None:
+            (events, feeds), self._ingest_next = self._ingest_next, None
+            try:
+                await self.ingestor.async_ingest(
+                    events, feeds,
+                    superseded=lambda: self._ingest_next is not None,
+                    publish=self.async_refresh_identity_snapshot,
+                )
+            except Exception:  # noqa: BLE001 -- one bad ingest pass must never crash the poll loop
+                _LOGGER.exception("Kibble ingest failed")
+                continue
+            await self.async_refresh_identity_snapshot()
 
     async def async_refresh_identity_snapshot(self) -> None:
         """Recomputes the identity summary the cat entities read and pushes it through the

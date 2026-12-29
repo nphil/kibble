@@ -204,4 +204,5 @@ def test_the_coordinator_hands_the_vendor_stacks_events_to_no_one(stack, ingeste
 
     coord._schedule_ingest(data)
 
-    coord._async_run_ingest.assert_called_once_with((event,) if ingested else (), ("feed",))
+    coord._async_run_ingest.assert_called_once_with()
+    assert coord._ingest_next == ((event,) if ingested else (), ("feed",))
